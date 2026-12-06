@@ -92,7 +92,7 @@ async def _fetch_company_filings_from_edgar(cik: str) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
-# Helper: check a single company for new filings
+# Helper: check a single company for new filings (async)
 # ---------------------------------------------------------------------------
 
 async def _check_company_filings_async(
@@ -150,6 +150,23 @@ def _check_company_filings(
 
 
 # ---------------------------------------------------------------------------
+# Redis pub/sub helper for alert broadcasting
+# ---------------------------------------------------------------------------
+
+async def _publish_alert_redis(alert_data: dict, redis_url: str):
+    """Publish an alert to Redis channel for real-time frontend consumption."""
+    import redis
+
+    try:
+        r = redis.from_url(redis_url, decode_responses=True)
+        channel = "theta:alerts"
+        await r.publish(channel, json.dumps(alert_data))
+        await r.aclose()
+    except Exception as exc:
+        logger.warning("Failed to publish alert via Redis: %s", exc)
+
+
+# ---------------------------------------------------------------------------
 # 5.1 Periodic filing detection task
 # ---------------------------------------------------------------------------
 
@@ -164,8 +181,13 @@ def check_watchlist_for_new_filings(self, user_id: str):
     3. Queries SEC EDGAR for current filings
     4. If new filings are found, creates user_alerts entries
     5. Updates filing_trackers with the latest accession numbers
+    6. Publishes alert via Redis pub/sub for frontend real-time display
     """
     logger.info("Starting filing check for user %s", user_id)
+
+    from redis import Redis  # lazy import
+
+    redis_client = Redis.from_url(settings.REDIS_URL, decode_responses=True) if settings.REDIS_URL else None
 
     with get_sync_db() as db:
         # Fetch watchlists for this user
@@ -268,6 +290,7 @@ def check_watchlist_for_new_filings(self, user_id: str):
                     # Create user alerts for each new filing
                     for filing in new_filings:
                         alert_id = str(uuid.uuid4())
+                        now_dt = datetime.now()
                         db.execute(
                             """
                             INSERT INTO user_alerts
@@ -285,6 +308,26 @@ def check_watchlist_for_new_filings(self, user_id: str):
                                 "rid": None,
                             },
                         )
+
+                        # Publish via Redis pub/sub for real-time frontend
+                        if redis_client:
+                            alert_payload = {
+                                "alert_id": alert_id,
+                                "user_id": user_id,
+                                "type": "new_filing",
+                                "title": f"New {filing['form_type']} filing for {company_id}",
+                                "message": f"Company {company_id} has a new "
+                                f"{filing['form_type']} filing with accession number "
+                                f"{filing['accession_number']} filed on {filing['filing_date']}.",
+                                "created_at": now_dt.isoformat(),
+                                "is_read": False,
+                            }
+                            try:
+                                asyncio.create_task(
+                                    _publish_alert_redis(alert_payload, settings.REDIS_URL or "")
+                                )
+                            except Exception:
+                                pass  # Redis not critical; alert still stored in DB
 
                     db.commit()
                     logger.info(

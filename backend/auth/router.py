@@ -10,9 +10,10 @@ GET /api/v1/system/health — comprehensive health check
 
 from __future__ import annotations
 
+import json
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -180,10 +181,27 @@ async def system_health(
     except Exception:
         db_status = "error"
 
+    # Check Redis connectivity
+    redis_status = "unknown"
+    try:
+        import redis as redis_module
+
+        r = redis_module.from_url(settings.REDIS_URL or "redis://localhost:6379/0")
+        r.ping()
+        redis_status = "ok"
+        await r.aclose()
+    except Exception:
+        redis_status = "error"
+
+    # Check EDGAR user agent config
+    edgar_status = "ok" if settings.EDGAR_USER_AGENT else "misconfigured"
+
     return {
-        "status": "ok" if db_status == "ok" else "degraded",
+        "status": "ok" if all([db_status == "ok", redis_status == "ok"]) else "degraded",
         "version": "1.0.0",
-        "environment": "development",  # would come from settings
+        "environment": settings.ENVIRONMENT,
         "database": db_status,
+        "redis": redis_status,
+        "edgar_user_agent": settings.EDGAR_USER_AGENT,
         "timestamp": int(time.time()),
     }
