@@ -15,8 +15,9 @@
 #   * Free Render Postgres instances expire 30 days after creation.
 #   * Free web services spin down after ~15 minutes of inactivity and cold
 #     start on the next request.
-#   * ANTHROPIC_API_KEY is prompted for at deploy time (sync: false) and is
-#     never stored in the repository.
+#   * GROQ_API_KEY is prompted for at deploy time (sync: false) and is
+#     never stored in the repository. Get a free key at
+#     https://console.groq.com/keys
 # ---------------------------------------------------------------------------
 databases:
   - name: theta-db
@@ -58,12 +59,12 @@ services:
           type: keyvalue
           name: theta-redis
           property: connectionString
-      - key: GEMINI_API_KEY
-        sync: false # free key from https://aistudio.google.com/api-keys
+      - key: GROQ_API_KEY
+        sync: false # free key from https://console.groq.com/keys — paste it when Render prompts you
       - key: LLM_PROVIDER
-        value: auto
-      - key: GEMINI_MODEL
-        value: gemini-3.5-flash-lite
+        value: groq
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
       - key: SECRET_KEY
         generateValue: true
       - key: EDGAR_USER_AGENT

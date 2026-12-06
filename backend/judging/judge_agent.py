@@ -243,7 +243,7 @@ async def run_judge_render(
         "key_findings": [
             "Mock mode: no model was called, so no debate was scored.",
             "All claims remain unverified until a real auditor runs.",
-            "Configure GEMINI_API_KEY to produce an evidence-based verdict.",
+            "Configure GROQ_API_KEY to produce an evidence-based verdict.",
         ],
         "strongest_bull_argument": None,
         "strongest_bear_argument": None,

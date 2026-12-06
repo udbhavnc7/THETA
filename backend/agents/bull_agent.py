@@ -127,7 +127,7 @@ return the required JSON object."""
             },
         ],
         "growth_analysis": (
-            "Mock mode: growth analysis is illustrative. Configure GEMINI_API_KEY "
+            "Mock mode: growth analysis is illustrative. Configure GROQ_API_KEY "
             "to generate evidence-based analysis from the snapshot."
         ),
         "competitive_advantages": [

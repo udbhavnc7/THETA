@@ -43,12 +43,21 @@ class Settings(BaseSettings):
     REDIS_URL: str  # e.g. redis://localhost:6379/0
 
     # ── AI Provider ───────────────────────────────────────────────────────────
-    # One of: auto | gemini | anthropic | mock
-    #   auto      → Gemini when a Gemini key is present, else Anthropic, else mock
+    # One of: auto | groq | gemini | anthropic | mock
+    #   auto      → Groq when a Groq key is present, else Gemini, else Anthropic,
+    #               else mock
+    #   groq      → Groq via its OpenAI-compatible endpoint (free tier)  [default]
     #   gemini    → Google Gemini via its OpenAI-compatible endpoint (free tier)
-    #   anthropic → Anthropic Claude Messages API
+    #   anthropic → Anthropic Claude Messages API (fallback only)
     #   mock      → deterministic in-process responses (no network, no key)
-    LLM_PROVIDER: Literal["auto", "gemini", "anthropic", "mock"] = "auto"
+    LLM_PROVIDER: Literal["auto", "groq", "gemini", "anthropic", "mock"] = "auto"
+
+    # Groq (primary provider — replaces Claude). Free key: https://console.groq.com/keys
+    # Add it to the repository-root `.env` locally, or to the Render service's
+    # Environment settings in production. Never commit a real key.
+    GROQ_API_KEY: str | None = None
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
 
     GEMINI_API_KEY: str | None = None
     # Google also documents GOOGLE_API_KEY as the conventional env var name.

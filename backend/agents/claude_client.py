@@ -2,9 +2,12 @@
 
 Supported providers
 -------------------
+- **groq**      Groq through its OpenAI-compatible chat endpoint
+                (https://api.groq.com/openai/v1 — free tier, no extra SDK).
+                This is the primary provider; it replaces Claude.
 - **gemini**    Google Gemini through its OpenAI-compatible chat endpoint
                 (free tier, no additional SDK required).
-- **anthropic** Anthropic Claude Messages API.
+- **anthropic** Anthropic Claude Messages API (fallback only).
 - **mock**      deterministic in-process responses for offline development
                 and tests (no key, no network).
 
@@ -28,6 +31,7 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 GEMINI_CHAT_PATH = "/chat/completions"
+GROQ_CHAT_PATH = "/chat/completions"
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 
 # Retry delays: 1 s, 2 s, 4 s…
@@ -46,6 +50,8 @@ def resolve_provider(provider: str | None = None) -> str:
     """Resolve ``auto`` to a concrete provider based on available keys."""
     selected = (provider or settings.LLM_PROVIDER or "auto").strip().lower()
     if selected == "auto":
+        if settings.GROQ_API_KEY:
+            return "groq"
         if settings.GEMINI_API_KEY:
             return "gemini"
         if settings.ANTHROPIC_API_KEY:
@@ -55,6 +61,8 @@ def resolve_provider(provider: str | None = None) -> str:
 
 
 def default_model_for_provider(provider: str) -> str:
+    if provider == "groq":
+        return settings.GROQ_MODEL
     if provider == "gemini":
         return settings.GEMINI_MODEL
     if provider == "anthropic":
@@ -168,7 +176,16 @@ class LLMClient:
         self.timeout = timeout or settings.LLM_TIMEOUT_SECONDS
         self.max_retries = max_retries or settings.LLM_MAX_RETRIES
 
-        if self.provider == "gemini":
+        if self.provider == "groq":
+            self.api_key = api_key or settings.GROQ_API_KEY
+            if not self.api_key:
+                raise LLMConfigurationError(
+                    "LLM_PROVIDER=groq but GROQ_API_KEY is not set. Add it to "
+                    "the environment (locally: the repository-root .env file; "
+                    "on Render: the service's Environment settings) or switch "
+                    "LLM_PROVIDER to mock."
+                )
+        elif self.provider == "gemini":
             self.api_key = api_key or settings.GEMINI_API_KEY
             if not self.api_key:
                 raise LLMConfigurationError(
@@ -187,7 +204,7 @@ class LLMClient:
         else:
             raise LLMConfigurationError(
                 f"Unknown LLM_PROVIDER {self.provider!r}; expected "
-                "auto, gemini, anthropic, or mock."
+                "auto, groq, gemini, anthropic, or mock."
             )
 
         self._http: httpx.AsyncClient | None = None
@@ -267,6 +284,41 @@ class LLMClient:
         raise RuntimeError(
             f"{self.provider} API request failed after {self.max_retries} attempts"
         ) from last_error
+
+    async def _call_groq(
+        self,
+        *,
+        system: str,
+        user: str,
+        model: str,
+        max_tokens: int,
+        temperature: float,
+    ) -> str:
+        base = settings.GROQ_BASE_URL.rstrip("/")
+        url = f"{base}{GROQ_CHAT_PATH}"
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            # Groq honours OpenAI-style JSON mode on Llama models; every
+            # agent prompt already demands a bare JSON object, and
+            # _extract_json_object still tolerates prose/fences if a model
+            # ignores this.
+            "response_format": {"type": "json_object"},
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        data = await self._post_with_retries(url, headers=headers, payload=payload)
+        try:
+            return data["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"Unexpected Groq response shape: {data}") from exc
 
     async def _call_gemini(
         self,
@@ -365,7 +417,15 @@ class LLMClient:
         selected_model = model or self.model
         output_tokens = max_tokens or settings.LLM_MAX_OUTPUT_TOKENS
 
-        if self.provider == "gemini":
+        if self.provider == "groq":
+            text = await self._call_groq(
+                system=system,
+                user=user,
+                model=selected_model,
+                max_tokens=output_tokens,
+                temperature=temperature,
+            )
+        elif self.provider == "gemini":
             text = await self._call_gemini(
                 system=system,
                 user=user,

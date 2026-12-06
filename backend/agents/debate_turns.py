@@ -161,7 +161,7 @@ Respond to the opponent's argument in the required JSON shape."""
             "Mock mode: any claim not supported by the snapshot remains contested."
         ],
         "revised_view": (
-            "Mock mode: no model was called. Configure GEMINI_API_KEY to generate "
+            "Mock mode: no model was called. Configure GROQ_API_KEY to generate "
             "a real rebuttal from the snapshot."
         ),
     }

@@ -27,8 +27,8 @@ THETA is an evidence-first research platform for self-directed investors and ind
 │  cache       │◄─────────────────┤  Broker / backend
 │  Redis 7     │                  │
 └─────────────┘           ┌──────▼──────────┐  ┌──────────────────┐
-                          │  SEC EDGAR API  │  │  Anthropic       │
-                          │  (public REST)  │  │  Claude API      │
+                          │  SEC EDGAR API  │  │  Groq API        │
+                          │  (public REST)  │  │  Llama models)  │
                           └─────────────────┘  └──────────────────┘
 ```
 
@@ -52,7 +52,7 @@ THETA is an evidence-first research platform for self-directed investors and ind
 | Database | PostgreSQL 16 (asyncpg driver) |
 | Migrations | Alembic |
 | Task queue | Celery 5 + Redis |
-| AI provider | Anthropic Claude (claude-3-5-sonnet) |
+| AI provider | Groq (llama-3.3-70b-versatile, free tier) |
 | Financial data | SEC EDGAR REST API + XBRL |
 | Auth | JWT (access + refresh) · bcrypt passwords |
 | Styling | Tailwind CSS + shadcn/ui |
@@ -101,7 +101,9 @@ Open `.env` and fill in the required values:
 |---|---|
 | `DATABASE_URL` | PostgreSQL connection string |
 | `REDIS_URL` | Redis connection string |
-| `ANTHROPIC_API_KEY` | Your Anthropic API key |
+| `GROQ_API_KEY` | Your Groq API key (free, from https://console.groq.com/keys) — paste it into the repo-root `.env` locally, or into Render's `GROQ_API_KEY` env var in production. Never commit it |
+| `LLM_PROVIDER` | `groq` (default), `auto`, `gemini`, `anthropic`, or `mock` |
+| `GROQ_MODEL` | Optional model override, default `llama-3.3-70b-versatile` |
 | `SECRET_KEY` | Random 32-byte hex string for JWT signing |
 | `EDGAR_USER_AGENT` | Identifies your app to SEC EDGAR (required by SEC policy) |
 | `CORS_ORIGINS` | Comma-separated allowed origins for the API |
@@ -156,8 +158,9 @@ not support Render's 3.14 default).
 
 1. Open **<https://render.com/deploy?repo=https://github.com/udbhavnc7/THETA>**
 2. Sign in to Render and connect GitHub if prompted.
-3. When asked, paste your **`ANTHROPIC_API_KEY`** (`SECRET_KEY` is generated
-   automatically).
+3. When asked, paste your **`GROQ_API_KEY`** — get a free one at
+   <https://console.groq.com/keys> (`SECRET_KEY` is generated automatically).
+   On later deploys it lives under **theta-api → Environment**; never commit it.
 4. Click **Apply** — Render creates `theta-db`, `theta-redis`, and `theta-api`,
    runs all seven Alembic migrations on first boot, and starts the API.
 
@@ -203,7 +206,8 @@ open https://theta-api.onrender.com/docs
    - Start command: `bash start.sh`
    - Health check path: `/health`
 3. Set the environment variables listed in `.env.example` (`DATABASE_URL` and
-   `REDIS_URL` from the Render resources, plus `ANTHROPIC_API_KEY`,
+   `REDIS_URL` from the Render resources, plus `GROQ_API_KEY` (and
+   `LLM_PROVIDER=groq`, `GROQ_MODEL=llama-3.3-70b-versatile`),
    `SECRET_KEY`, `EDGAR_USER_AGENT`, `CORS_ORIGINS`, `ENVIRONMENT=production`,
    `DEBUG=false`, `ENABLE_DOCS=true`, `RUN_CELERY_WORKER=1`). `DATABASE_URL` may
    use Render's standard `postgresql://` scheme; the app automatically adds the
