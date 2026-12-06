@@ -58,8 +58,12 @@ services:
           type: keyvalue
           name: theta-redis
           property: connectionString
-      - key: ANTHROPIC_API_KEY
-        sync: false # prompted in the Render dashboard
+      - key: GEMINI_API_KEY
+        sync: false # free key from https://aistudio.google.com/api-keys
+      - key: LLM_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
       - key: SECRET_KEY
         generateValue: true
       - key: EDGAR_USER_AGENT

@@ -1,25 +1,35 @@
-"""Thesis API router.
+"""Thesis API router (Phase 4).
 
-Exposes the Phase 4 thesis management endpoints:
+Endpoints
+---------
+POST  /api/v1/theses                  create a thesis and its first version
+GET   /api/v1/theses                  list theses (status/company/user filters)
+GET   /api/v1/theses/{thesis_id}      thesis detail with current version history
+PATCH /api/v1/theses/{thesis_id}      append a new immutable version
+GET   /api/v1/theses/{thesis_id}/history  chronological version history
 
-POST /api/v1/theses              — create a new thesis
-PATCH /api/v1/theses/{id}       — create a new thesis version (immutable)
-GET  /api/v1/theses/{id}/history  — return all versions in chronological order
-GET  /api/v1/theses             — list theses for user (filtered by status)
+The version history is append-only: an edit never mutates an existing
+``thesis_versions`` row (Requirement 12.3).  Status changes are checked against
+the state machine in :mod:`theses.status` (Requirement 12.2).
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+import uuid
+from datetime import datetime
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import func, select, or_
+from sqlalchemy.orm import selectinload
 
+from companies.models import Company
 from database import get_db
-
-from uuid import UUID
+from theses.models import Thesis, ThesisVersion
+from theses.status import is_valid_transition
 
 logger = logging.getLogger(__name__)
 
@@ -27,295 +37,361 @@ router = APIRouter(prefix="/theses", tags=["theses"])
 
 
 # ---------------------------------------------------------------------------
-# Helper: get thesis or 404 (raw SQL against the thesis tables)
+# Request models
 # ---------------------------------------------------------------------------
 
-async def get_thesis_or_404(db: AsyncSession, thesis_id: str) -> dict:
-    from uuid import UUID
-    try:
-        uuid_obj = UUID(thesis_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid thesis_id format")
 
-    # Theses table has id as UUID primary key
-    result = await db.execute(
-        select("theses").where("theses.c.id" == str(uuid_obj))
-    )
-    thesis = result.fetchone()
+class ThesisCreate(BaseModel):
+    """Payload for creating a thesis and its initial version."""
+
+    company_id: uuid.UUID
+    user_id: Optional[uuid.UUID] = None
+    title: str = Field(..., min_length=1)
+    investment_horizon: Optional[str] = None
+    catalysts: list[str] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    change_reason: Optional[str] = None
+
+
+class ThesisVersionCreate(BaseModel):
+    """Payload for appending a new thesis version."""
+
+    content: Optional[str] = None
+    title: Optional[str] = None
+    investment_horizon: Optional[str] = None
+    assumptions: Optional[list[str]] = None
+    catalysts: Optional[list[str]] = None
+    change_reason: Optional[str] = None
+    invalidation_reason: Optional[str] = None
+    status: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# Serialisation helpers
+# ---------------------------------------------------------------------------
+
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+def _version_payload(version: ThesisVersion) -> dict[str, Any]:
+    return {
+        "id": str(version.id),
+        "version_number": version.version_number,
+        "content": version.content,
+        "assumptions": version.assumptions or [],
+        "catalysts": version.catalysts or [],
+        "invalidated_at": _iso(version.invalidated_at),
+        "invalidation_reason": version.invalidation_reason,
+        "created_at": _iso(version.created_at),
+    }
+
+
+def _thesis_payload(
+    thesis: Thesis,
+    *,
+    versions: Optional[list[ThesisVersion]] = None,
+    version_count: Optional[int] = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": str(thesis.id),
+        "thesis_id": str(thesis.id),
+        "company_id": str(thesis.company_id),
+        "user_id": str(thesis.user_id) if thesis.user_id else None,
+        "title": thesis.title,
+        "status": thesis.status,
+        "investment_horizon": thesis.investment_horizon,
+        "catalysts": thesis.catalysts or [],
+        "assumptions_json": thesis.assumptions_json or [],
+        "change_reason": thesis.change_reason,
+        "created_at": _iso(thesis.created_at),
+        "updated_at": _iso(thesis.updated_at),
+        "version_count": (
+            version_count
+            if version_count is not None
+            else (len(versions) if versions is not None else 0)
+        ),
+    }
+    if versions is not None:
+        payload["versions"] = [_version_payload(version) for version in versions]
+    return payload
+
+
+async def _get_thesis_or_404(
+    db: AsyncSession,
+    thesis_id: str,
+    *,
+    with_versions: bool = False,
+) -> Thesis:
+    try:
+        thesis_uuid = uuid.UUID(str(thesis_id))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400, detail="Invalid thesis_id format"
+        ) from exc
+
+    stmt = select(Thesis).where(Thesis.id == thesis_uuid)
+    if with_versions:
+        stmt = stmt.options(selectinload(Thesis.versions))
+    thesis = (await db.execute(stmt)).scalar_one_or_none()
     if thesis is None:
         raise HTTPException(status_code=404, detail=f"Thesis {thesis_id} not found")
-    return dict(thesis._mapping) if hasattr(thesis, "_mapping") else dict(thesis)
+    return thesis
+
+
+async def _next_version_number(db: AsyncSession, thesis_id: uuid.UUID) -> int:
+    current = (
+        await db.execute(
+            select(func.max(ThesisVersion.version_number)).where(
+                ThesisVersion.thesis_id == thesis_id
+            )
+        )
+    ).scalar_one_or_none()
+    return int(current or 0) + 1
 
 
 # ---------------------------------------------------------------------------
-# 4.1 POST /api/v1/theses
+# POST /api/v1/theses
 # ---------------------------------------------------------------------------
+
 
 @router.post(
     "/",
-    summary="Create a new thesis",
-    description=(
-        "Create a new thesis for the given company.  This endpoint:\n"
-        "1. Validates the company and user exist.\n"
-        "2. Creates a `theses` record with status `Draft` and links it to the\n"
-        "   company and user.\n"
-        "3. Creates the first `thesis_versions` record (version 1) with the\n"
-        "   provided assumptions, catalysts, and investment horizon.\n"
-        "4. Returns the `thesis_id` and a status URL for tracking.\n\n"
-        "Requirements: 12.1 (thesis creation), 12.2 (first version linkage)"
-    ),
+    status_code=201,
+    summary="Create a new thesis and its first version",
 )
 async def create_thesis(
-    *,
+    payload: ThesisCreate,
     db: AsyncSession = Depends(get_db),
-    company_id: str,
-    user_id: str,
-    title: str,
-    investment_horizon: str | None = None,
-    catalysts: List[str] | None = None,
-    assumptions: List[str] | None = None,
-    change_reason: str | None = None,
-) -> dict:
-    """Create a new thesis and initial version."""
-
-    from uuid import UUID
-
-    # Validate company exists — raw SQL against companies table
-    try:
-        uuid_company = UUID(company_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid company_id format")
-
-    # Check company exists
-    result = await db.execute(select("companies").where("companies.c.id" == str(uuid_company)))
-    company = result.fetchone()
+) -> dict[str, Any]:
+    company = await db.get(Company, payload.company_id)
     if company is None:
-        raise HTTPException(status_code=404, detail=f"Company {company_id} not found")
+        raise HTTPException(
+            status_code=404, detail=f"Company {payload.company_id} not found"
+        )
 
-    # Validate user_id format
-    try:
-        uuid_user = UUID(user_id) if user_id else None
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid user_id format")
-
-    thesis_id = str(uuid.uuid4())
-
-    # 1. Create the theses record (append-only, version 1 will follow)
-    await db.execute(
-        """
-        INSERT INTO theses (id, company_id, user_id, title, investment_horizon, status, catalysts, assumptions_json, change_reason, created_at, updated_at)
-        VALUES (:thesis_id, :company_id, :user_id, :title, :investment_horizon, 'Draft', :catalysts, :assumptions_json, :change_reason, now(), now())
-        """,
-        {
-            "thesis_id": thesis_id,
-            "company_id": str(uuid_company),
-            "user_id": str(uuid_user) if uuid_user else None,
-            "title": title,
-            "investment_horizon": investment_horizon or "unknown",
-            "catalysts": catalysts or [],
-            "assumptions_json": assumptions or [],
-            "change_reason": change_reason,
-        },
+    thesis = Thesis(
+        id=uuid.uuid4(),
+        company_id=payload.company_id,
+        user_id=payload.user_id,
+        title=payload.title.strip(),
+        investment_horizon=payload.investment_horizon,
+        status="Draft",
+        catalysts=payload.catalysts,
+        assumptions_json=payload.assumptions,
+        change_reason=payload.change_reason,
     )
+    db.add(thesis)
+    await db.flush()
 
-    # 2. Create the first thesis_versions record (version 1)
-    await db.execute(
-        """
-        INSERT INTO thesis_versions (thesis_id, version_number, content, assumptions, catalysts, created_at)
-        VALUES (:thesis_id, 1, :content, :assumptions, :catalysts, now())
-        """,
-        {
-            "thesis_id": thesis_id,
-            "content": title,
-            "assumptions": assumptions or [],
-            "catalysts": catalysts or [],
-        },
+    version = ThesisVersion(
+        id=uuid.uuid4(),
+        thesis_id=thesis.id,
+        version_number=1,
+        content=payload.title.strip(),
+        assumptions=payload.assumptions,
+        catalysts=payload.catalysts,
+        invalidation_reason=None,
     )
-
+    db.add(version)
     await db.commit()
 
+    logger.info("Created thesis %s for company %s", thesis.id, payload.company_id)
     return {
-        "thesis_id": thesis_id,
-        "status": "Draft",
+        "thesis_id": str(thesis.id),
+        "id": str(thesis.id),
+        "status": thesis.status,
         "version": 1,
-        "message": "Thesis created successfully.  First version recorded.",
+        "message": "Thesis created successfully. First version recorded.",
     }
 
 
 # ---------------------------------------------------------------------------
-# 4.3 PATCH /api/v1/theses/{id}
+# GET /api/v1/theses
 # ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/",
+    summary="List theses",
+)
+async def list_theses(
+    status: Optional[str] = Query(None, description="Filter by thesis status"),
+    company_id: Optional[uuid.UUID] = Query(None),
+    user_id: Optional[uuid.UUID] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    counts = (
+        select(
+            ThesisVersion.thesis_id.label("thesis_id"),
+            func.count(ThesisVersion.id).label("version_count"),
+        )
+        .group_by(ThesisVersion.thesis_id)
+        .subquery()
+    )
+
+    stmt = (
+        select(Thesis, func.coalesce(counts.c.version_count, 0))
+        .outerjoin(counts, counts.c.thesis_id == Thesis.id)
+        .order_by(Thesis.created_at.desc())
+    )
+    if status:
+        stmt = stmt.where(Thesis.status == status)
+    if company_id:
+        stmt = stmt.where(Thesis.company_id == company_id)
+    if user_id:
+        stmt = stmt.where(Thesis.user_id == user_id)
+
+    rows = (await db.execute(stmt.offset(offset).limit(limit))).all()
+    theses = [
+        _thesis_payload(thesis, version_count=int(count or 0))
+        for thesis, count in rows
+    ]
+
+    return {
+        "theses": theses,
+        "total": len(theses),
+        "status_filter": status or "all",
+    }
+
+
+# ---------------------------------------------------------------------------
+# GET /api/v1/theses/{thesis_id}
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{thesis_id}",
+    summary="Get a thesis with its version history",
+)
+async def get_thesis(
+    thesis_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    thesis = await _get_thesis_or_404(db, thesis_id, with_versions=True)
+    versions = sorted(thesis.versions, key=lambda version: version.version_number)
+    payload = _thesis_payload(thesis, versions=versions)
+    payload["current_version"] = (
+        _version_payload(versions[-1]) if versions else None
+    )
+    return payload
+
+
+# ---------------------------------------------------------------------------
+# PATCH /api/v1/theses/{thesis_id}
+# ---------------------------------------------------------------------------
+
 
 @router.patch(
     "/{thesis_id}",
-    summary="Create a new thesis version (immutable)",
-    description=(
-        "Create a new immutable `thesis_versions` record storing the previous\n"
-        "version's content, updated content, timestamp, and change reason.\n"
-        "Never modifies existing version rows — append-only design (Requirement 12.3).\n\n"
-        "Requirements: 12.3 (version immutability)"
-    ),
+    summary="Append a new immutable thesis version",
 )
 async def create_thesis_version(
-    *,
-    db: AsyncSession = Depends(get_db),
     thesis_id: str,
-    content: str,
-    assumptions: List[str] | None = None,
-    catalysts: List[str] | None = None,
-    invalidation_reason: str | None = None,
-) -> dict:
-    """Create a new thesis version (append-only)."""
+    payload: ThesisVersionCreate,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    thesis = await _get_thesis_or_404(db, thesis_id, with_versions=True)
+    versions = sorted(thesis.versions, key=lambda version: version.version_number)
+    latest = versions[-1] if versions else None
 
-    thesis = await get_thesis_or_404(db, thesis_id)
+    if payload.status and payload.status != thesis.status:
+        try:
+            allowed = is_valid_transition(thesis.status, payload.status)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not allowed:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Invalid thesis status transition "
+                    f"{thesis.status!r} -> {payload.status!r}"
+                ),
+            )
 
-    # Determine the next version number by counting existing versions
-    result = await db.execute(
-        select(func.count()).select_from("thesis_versions").where("thesis_versions.c.thesis_id" == thesis_id)
+    if payload.title is not None:
+        thesis.title = payload.title
+    if payload.investment_horizon is not None:
+        thesis.investment_horizon = payload.investment_horizon
+    if payload.catalysts is not None:
+        thesis.catalysts = payload.catalysts
+    if payload.assumptions is not None:
+        thesis.assumptions_json = payload.assumptions
+    if payload.status is not None:
+        thesis.status = payload.status
+    thesis.change_reason = (
+        payload.change_reason
+        or payload.invalidation_reason
+        or "Thesis version update"
     )
-    existing_count = result.scalar() or 0
-    new_version = existing_count + 1
+    if payload.invalidation_reason:
+        thesis.status = "Invalidated"
 
-    # 1. Append new version row (never UPDATE existing — append-only)
-    await db.execute(
-        """
-        INSERT INTO thesis_versions (thesis_id, version_number, content, assumptions, catalysts, created_at)
-        VALUES (:thesis_id, :version_number, :content, :assumptions, :catalysts, now())
-        """,
-        {
-            "thesis_id": thesis_id,
-            "version_number": new_version,
-            "content": content,
-            "assumptions": assumptions or [],
-            "catalysts": catalysts or [],
-        },
+    content = (
+        payload.content
+        or (latest.content if latest is not None else None)
+        or thesis.title
     )
-
-    # 2. Update the theses record's change_reason and updated_at
-    await db.execute(
-        """
-        UPDATE theses
-        SET change_reason = :change_reason, updated_at = now()
-        WHERE id = :thesis_id
-        """,
-        {
-            "thesis_id": thesis_id,
-            "change_reason": invalidation_reason or "Thesis version update",
-        },
+    new_version = ThesisVersion(
+        id=uuid.uuid4(),
+        thesis_id=thesis.id,
+        version_number=await _next_version_number(db, thesis.id),
+        content=content,
+        assumptions=(
+            payload.assumptions
+            if payload.assumptions is not None
+            else (latest.assumptions if latest is not None else [])
+        ),
+        catalysts=(
+            payload.catalysts
+            if payload.catalysts is not None
+            else (latest.catalysts if latest is not None else [])
+        ),
+        invalidation_reason=payload.invalidation_reason,
     )
-
+    db.add(new_version)
     await db.commit()
 
     return {
-        "thesis_id": thesis_id,
-        "new_version": new_version,
-        "status": "Draft",  # would read current status from theses table
-        "message": f"Thesis version {new_version} created successfully (append-only).",
+        "thesis_id": str(thesis.id),
+        "new_version": new_version.version_number,
+        "status": thesis.status,
+        "message": (
+            f"Thesis version {new_version.version_number} created successfully "
+            "(append-only)."
+        ),
     }
 
 
 # ---------------------------------------------------------------------------
-# 4.4 GET /api/v1/theses/{id}/history
+# GET /api/v1/theses/{thesis_id}/history
 # ---------------------------------------------------------------------------
+
 
 @router.get(
     "/{thesis_id}/history",
     summary="Get thesis version history",
-    description=(
-        "Returns all `thesis_versions` records in chronological order with per-\n"
-        "version change reason and timestamp.  Never modifies existing version rows.\n\n"
-        "Requirements: 12.4 (history retrieval)"
-    ),
 )
 async def get_thesis_history(
-    *,
-    db: AsyncSession = Depends(get_db),
     thesis_id: str,
-) -> dict:
-    """Return thesis version history."""
-
-    thesis = await get_thesis_or_404(db, thesis_id)
-
-    # Query all versions ordered by version_number ascending (oldest first)
-    result = await db.execute(
-        select("thesis_versions").where("thesis_versions.c.thesis_id" == thesis_id).order_by("thesis_versions.c.version_number")
-    )
-    versions = result.fetchall()
-
-    # Format versions into response
-    version_list = []
-    for v in versions:
-        version_dict = dict(v._mapping) if hasattr(v, "_mapping") else dict(v)
-        version_list.append(
-            {
-                "version_number": version_dict.get("version_number"),
-                "content": version_dict.get("content"),
-                "assumptions": version_dict.get("assumptions", []),
-                "catalysts": version_dict.get("catalysts", []),
-                "invalidation_reason": version_dict.get("invalidation_reason"),
-                "created_at": str(version_dict.get("created_at")) if version_dict.get("created_at") else None,
-            }
-        )
-
-    return {
-        "thesis_id": thesis_id,
-        "title": thesis.get("title") if isinstance(thesis, dict) else thesis[1] if len(thesis) > 1 else "Unknown",
-        "current_status": thesis.get("status") if isinstance(thesis, dict) else thesis[2] if len(thesis) > 2 else "Unknown",
-        "versions": version_list,
-        "total_versions": len(version_list),
-    }
-
-
-# ---------------------------------------------------------------------------
-# 4.2 GET /api/v1/theses (list theses)
-# ---------------------------------------------------------------------------
-
-@router.get(
-    "/",
-    summary="List theses for user",
-    description=(
-        "Returns a list of theses for the given user, filtered by optional\n"
-        "status.  Theses are grouped by status and include version counts.\n\n"
-        "Requirements: 12.7 (list theses)"
-    ),
-)
-async def list_theses(
-    *,
     db: AsyncSession = Depends(get_db),
-    status: str | None = None,
-) -> dict:
-    """List theses filtered by status."""
-
-    # Build WHERE clause optionally filtering by status
-    where_clauses = []
-    if status:
-        where_clauses.append("theses.c.status = :status_val")
-
-    query = select("theses")
-    if where_clauses:
-        query = query.where(or_(*where_clauses, f"theses.c.status = '{status}'"))
-
-    query = query.order_by("theses.c.created_at.desc()")
-
-    result = await db.execute(query)
-    theses = result.fetchall()
-
-    # Format theses into summary
-    thesis_list = []
-    for t in theses:
-        thesis_dict = dict(t._mapping) if hasattr(t, "_mapping") else dict(t)
-        thesis_list.append(
-            {
-                "thesis_id": thesis_dict.get("id"),
-                "title": thesis_dict.get("title"),
-                "status": thesis_dict.get("status"),
-                "created_at": str(thesis_dict.get("created_at")) if thesis_dict.get("created_at") else None,
-                "version_count": 1,  # would count thesis_versions in full impl
-            }
+) -> dict[str, Any]:
+    thesis = await _get_thesis_or_404(db, thesis_id)
+    versions = (
+        await db.execute(
+            select(ThesisVersion)
+            .where(ThesisVersion.thesis_id == thesis.id)
+            .order_by(ThesisVersion.version_number.asc())
         )
+    ).scalars().all()
 
     return {
-        "theses": thesis_list,
-        "total": len(thesis_list),
-        "status_filter": status or "all",
+        "thesis_id": str(thesis.id),
+        "title": thesis.title,
+        "current_status": thesis.status,
+        "versions": [_version_payload(version) for version in versions],
+        "total_versions": len(versions),
     }

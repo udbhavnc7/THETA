@@ -29,10 +29,12 @@ Requirements satisfied
 from __future__ import annotations
 
 import logging
+import uuid
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_
 
@@ -41,6 +43,7 @@ from companies.models import Company, Security
 from financial_data.models import FinancialFact
 from companies.service import get_or_create_company, get_primary_ticker
 from filings.section_parser import parse_sections_from_text
+from sec_ingestion.edgar_client import EdgarAPIError, EdgarClient
 
 from typing import Optional, List, Dict, Any
 
@@ -60,7 +63,17 @@ class CompanyResponse(BaseModel):
     hq: str | None
     exchange: str | None
     ticker: str | None
-    created_at: str
+    created_at: datetime
+
+
+class ResolveCompanyRequest(BaseModel):
+    """Payload for selecting a company from EDGAR search results."""
+
+    cik: str = Field(..., min_length=1, description="SEC Central Index Key")
+    name: str = Field(..., min_length=1, description="Official EDGAR entity name")
+    ticker: str | None = Field(None, description="Primary ticker, if listed")
+    exchange: str | None = Field(None, description="Primary exchange, if listed")
+
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 
@@ -76,6 +89,132 @@ async def get_company_or_404(db: AsyncSession, company_id: uuid.UUID) -> Company
     if company is None:
         raise HTTPException(status_code=404, detail=f"Company {company_id} not found")
     return company
+
+
+# ---------------------------------------------------------------------------
+# 1.1 Company search (must be declared before /{company_id})
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/search",
+    summary="Search SEC EDGAR for companies",
+    description=(
+        "Searches SEC EDGAR by company name or ticker and returns ranked "
+        "candidates for disambiguation.  Exact ticker matches are surfaced "
+        "first.  An empty result set is a normal HTTP 200 response with an "
+        "explanatory message (Requirement 1.2)."
+    ),
+)
+async def search_companies(
+    q: str = Query(..., min_length=1, description="Company name or ticker"),
+) -> dict[str, Any]:
+    query = q.strip().upper()
+    if not query:
+        raise HTTPException(status_code=422, detail="Query must not be blank")
+
+    try:
+        async with EdgarClient() as client:
+            hits = await client.search_companies(query)
+    except EdgarAPIError as exc:
+        logger.warning("EDGAR company search failed for %r: %s", query, exc)
+        raise HTTPException(
+            status_code=502,
+            detail=f"EDGAR company search failed: {exc}",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - network failures must not 500
+        logger.exception("Unexpected EDGAR company search failure for %r", query)
+        raise HTTPException(
+            status_code=502,
+            detail=f"EDGAR company search failed: {exc}",
+        ) from exc
+
+    results: list[dict[str, Any]] = []
+    for hit in hits:
+        tickers = [str(t).strip().upper() for t in (hit.get("tickers") or []) if str(t).strip()]
+        exchanges = [str(e).strip() for e in (hit.get("exchanges") or []) if str(e).strip()]
+        ticker = tickers[0] if tickers else None
+        exchange = exchanges[0] if exchanges else None
+        results.append(
+            {
+                "cik": str(hit.get("cik") or ""),
+                "name": str(hit.get("entity_name") or ""),
+                "ticker": ticker,
+                "exchange": exchange,
+                "tickers": tickers,
+                "exchanges": exchanges,
+                "is_exact_ticker_match": ticker is not None and ticker == query,
+            }
+        )
+
+    # Stable sort: exact ticker matches first, otherwise preserve EDGAR order.
+    results.sort(key=lambda item: not item["is_exact_ticker_match"])
+
+    return {
+        "query": query,
+        "total": len(results),
+        "results": results,
+        "message": (
+            None
+            if results
+            else (
+                f"No companies matched {query!r}. Try a different name or "
+                "ticker symbol."
+            )
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 1.3 Company resolution (must be declared before /{company_id})
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/resolve",
+    response_model=CompanyResponse,
+    summary="Persist a selected EDGAR company",
+    description=(
+        "Persists the CIK, official name, ticker, and exchange for a company "
+        "the user selected from search results.  Resolution is idempotent: a "
+        "second call with the same CIK returns the existing record and does "
+        "not enqueue a duplicate ingestion job."
+    ),
+)
+async def resolve_company(
+    payload: ResolveCompanyRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CompanyResponse:
+    company, created = await get_or_create_company(
+        db=db,
+        cik=payload.cik,
+        name=payload.name,
+        ticker=payload.ticker,
+        exchange=payload.exchange,
+    )
+
+    if created:
+        try:
+            from sec_ingestion.tasks import ingest_company
+
+            ingest_company.delay(str(company.id))
+        except Exception as exc:  # noqa: BLE001 - broker outages must not fail resolve
+            logger.warning(
+                "Company %s resolved but ingestion could not be enqueued: %s",
+                company.id,
+                exc,
+            )
+
+    primary_ticker = await get_primary_ticker(db, company.id)
+    return CompanyResponse(
+        id=str(company.id),
+        cik=company.cik,
+        name=company.name,
+        sector=company.sector,
+        industry=company.industry,
+        hq=company.hq,
+        exchange=company.exchange,
+        ticker=primary_ticker,
+        created_at=company.created_at,
+    )
 
 
 # ---------------------------------------------------------------------------

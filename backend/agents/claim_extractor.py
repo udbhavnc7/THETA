@@ -318,6 +318,9 @@ async def extract_claims_from_analyst_outputs(
     existing_by_claim_id = {
         claim.claim_id: claim for claim in existing_result.scalars().all()
     }
+    already_present = sum(
+        1 for seed in seeds if seed["claim_id"] in existing_by_claim_id
+    )
 
     claims: List[Claim] = []
     for seed in seeds:
@@ -345,9 +348,23 @@ async def extract_claims_from_analyst_outputs(
         "Claim Ledger for analysis %s: %d extracted (%d already present)",
         analysis_id,
         len(claims),
-        len(claims) - len({seed["claim_id"] for seed in seeds} & set(existing_by_claim_id)),
+        already_present,
     )
     return claims
+
+
+def collect_claim_seeds(
+    bull_output: Dict[str, Any],
+    bear_output: Dict[str, Any],
+    debate_statements: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Return the deterministic claim seeds without touching the database.
+
+    Celery workers persist claims through a synchronous session, so they cannot
+    call :func:`extract_claims_from_analyst_outputs` directly.  This public
+    wrapper exposes exactly the same extraction rules for that path.
+    """
+    return _collect_claim_seeds(bull_output, bear_output, debate_statements)
 
 
 def claim_to_dict(claim: Claim) -> Dict[str, Any]:
@@ -367,6 +384,7 @@ def claim_to_dict(claim: Claim) -> Dict[str, Any]:
 
 __all__ = [
     "classify_claim",
+    "collect_claim_seeds",
     "extract_claims_from_analyst_outputs",
     "claim_to_dict",
 ]

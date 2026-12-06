@@ -53,7 +53,9 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str | None = None
     # Google also documents GOOGLE_API_KEY as the conventional env var name.
     GOOGLE_API_KEY: str | None = None
-    GEMINI_MODEL: str = "gemini-2.0-flash"
+    # Stable, free-tier model recommended by Google for new projects.  The
+    # former default (gemini-2.0-flash) was shut down and must not be used.
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
 
     ANTHROPIC_API_KEY: str | None = None

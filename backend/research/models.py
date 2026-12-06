@@ -26,6 +26,17 @@ from sqlalchemy.types import TIMESTAMP
 
 from database import Base
 
+# These imports are intentionally present even though the classes are only
+# referenced by string in relationship()/ForeignKey() declarations below.
+# SQLAlchemy resolves those strings lazily, when mappers are first configured;
+# without importing the modules here, a process that imports
+# ``research.models`` on its own (for example the claim extractor) fails with
+# "expression 'Company' failed to locate a name".  They are also cycle-free:
+# companies, filings, and theses never import research.
+from companies.models import Company  # noqa: F401  (registers the mapper)
+from filings.models import Filing  # noqa: F401  (registers the filings table)
+from theses.models import ThesisVersion  # noqa: F401  (registers thesis_versions)
+
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)

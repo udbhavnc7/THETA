@@ -1,29 +1,45 @@
-"""Research API router.
+"""Research API router (Phase 3).
 
-Exposes the Phase 3 research analysis lifecycle endpoints:
-
-POST /api/v1/research              — create analysis, build snapshot, enqueue debate
-GET  /api/v1/research/{id}         — analysis status + report
-GET  /api/v1/research/{id}/claims  — Claim Ledger with verification statuses
-GET  /api/v1/research/{id}/verification — Auditor results + single-claim detail
-GET  /api/v1/research/{id}/judge   — Judge report + disclaimer
-GET  /api/v1/research/{id}/stream  — SSE stream for live progress
+Endpoints
+---------
+POST /api/v1/research                     create analysis, snapshot, enqueue debate
+GET  /api/v1/research/{id}                status, agent runs, and final report
+GET  /api/v1/research/{id}/claims         Claim Ledger with evidence
+GET  /api/v1/research/{id}/verification   Auditor results
+GET  /api/v1/research/{id}/judge          Judge report
+GET  /api/v1/research/{id}/stream         SSE progress stream
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
-from typing import Any
+import uuid
+from datetime import datetime
+from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy.orm import selectinload
 
-from database import get_db
-from theses.router import get_thesis_or_404
-from agents.schemas import ResearchAnalysisCreate, ResearchAnalysisRead
-
-from celery_app import celery_app  # noqa: F811 — provided by deployment
+from agents.claude_client import default_model_for_provider, resolve_provider
+from agents.schemas import ClaimStatus, ResearchAnalysisCreate
+from companies.models import Company
+from database import AsyncSessionLocal, get_db
+from research.models import (
+    AgentRun,
+    Claim,
+    DebateMessage,
+    JudgeReport,
+    ResearchAnalysis,
+    ResearchSnapshot,
+)
+from research.snapshot_builder import build_research_snapshot
+from theses.models import Thesis, ThesisVersion
 
 logger = logging.getLogger(__name__)
 
@@ -31,371 +47,530 @@ router = APIRouter(prefix="/research", tags=["research"])
 
 
 # ---------------------------------------------------------------------------
-# Helper: get research analysis or 404
+# Helpers
 # ---------------------------------------------------------------------------
 
-async def get_research_analysis_or_404(
-    db: AsyncSession, analysis_id: str
-) -> ResearchAnalysisRead:
-    """Look up a research analysis by UUID string; raise 404 if not found."""
-    from uuid import UUID
+
+def _parse_uuid(value: str, field: str) -> uuid.UUID:
     try:
-        uuid_obj = UUID(analysis_id)
-    except ValueError:
-        raise HTTPException(status_code=404, detail=f"Research analysis {analysis_id} not found")
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid {field} format") from exc
 
-    result = await db.get(ResearchAnalysisRead.__class__, uuid_obj)  # placeholder
-    # In a real implementation, we'd query the DB directly.
-    # For now, we'll just raise not-found since the model may not be imported eagerly.
-    raise HTTPException(status_code=404, detail=f"Research analysis {analysis_id} not found")
+
+def _iso(value: Optional[datetime]) -> Optional[str]:
+    return value.isoformat() if value else None
+
+
+async def _get_analysis(db: AsyncSession, analysis_id: str) -> ResearchAnalysis:
+    analysis_uuid = _parse_uuid(analysis_id, "analysis_id")
+    analysis = await db.get(ResearchAnalysis, analysis_uuid)
+    if analysis is None:
+        raise HTTPException(
+            status_code=404, detail=f"Research analysis {analysis_id} not found"
+        )
+    return analysis
+
+
+def _run_payload(run: AgentRun) -> dict[str, Any]:
+    return {
+        "id": str(run.id),
+        "agent_type": run.agent_type,
+        "agent_name": run.agent_name,
+        "status": run.status,
+        "model_version": run.model_version,
+        "prompt_version": run.prompt_version,
+        "started_at": _iso(run.started_at),
+        "completed_at": _iso(run.completed_at),
+        "error_message": run.error_message,
+    }
+
+
+def _report_payload(report: JudgeReport) -> dict[str, Any]:
+    return {
+        "overall_score": report.overall_score,
+        "score_breakdown": {
+            "accuracy": report.accuracy_score,
+            "evidence": report.evidence_score,
+            "reasoning": report.reasoning_score,
+            "counterargument": report.counterargument_score,
+            "uncertainty": report.uncertainty_score,
+        },
+        "verdict": report.verdict,
+        "disclaimer_text": report.disclaimer_text,
+        "key_findings": report.key_findings or [],
+        "written_at": _iso(report.written_at),
+    }
 
 
 # ---------------------------------------------------------------------------
-# 3.11 POST /api/v1/research
+# POST /api/v1/research
 # ---------------------------------------------------------------------------
+
 
 @router.post(
     "/",
-    summary="Create a new research analysis",
+    status_code=202,
+    summary="Create and enqueue a research analysis",
     description=(
-        "Create a new research analysis for the given company.  This endpoint:\n"
-        "1. Validates the company exists in the database.\n"
-        "2. Creates a `research_analyses` record with status `draft` and links it\n"
-        "   to the company and (optionally) a thesis version.\n"
-        "3. Builds a Research Snapshot capturing the current state of company profile,\n"
-        "   financial facts, computed ratios, and latest filings.\n"
-        "4. Enqueues a `run_debate` Celery task that orchestrates the Bull/Bear\n"
-        "   analyst debate → Evidence Auditor → Independent Judge pipeline.\n"
-        "5. Returns the `analysis_id` and a status URL for SSE streaming.\n\n"
-        "Requirements: 7.1 (snapshot immutability), 8.1 (Celery task enqueue)"
+        "Validates the company (and optional thesis version), captures an "
+        "immutable research snapshot, creates the analysis row, and enqueues "
+        "the Celery debate pipeline.  If the broker is unavailable and "
+        "RUN_DEBATE_INLINE_FALLBACK is enabled, the pipeline runs as a FastAPI "
+        "background task instead."
     ),
 )
 async def create_research_analysis(
-    *,
+    payload: ResearchAnalysisCreate,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
-    company_id: str,
-    thesis_version_id: str | None = None,
-    model_version: str = "claude-3-5-sonnet-20240620",
-    prompt_version: str = "v1.0",
-    background_tasks: Any = ...,  # FastAPI background task support
-) -> dict:
-    """Create a research analysis and enqueue the debate pipeline."""
+) -> dict[str, Any]:
+    company = await db.get(Company, payload.company_id)
+    if company is None:
+        raise HTTPException(
+            status_code=404, detail=f"Company {payload.company_id} not found"
+        )
 
-    from uuid import UUID
+    if payload.thesis_version_id is not None:
+        version = await db.get(ThesisVersion, payload.thesis_version_id)
+        if version is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Thesis version {payload.thesis_version_id} not found",
+            )
+        thesis = await db.get(Thesis, version.thesis_id)
+        if thesis is None or thesis.company_id != payload.company_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Thesis version does not belong to the supplied company",
+            )
 
-    # 1. Validate company exists
-    try:
-        uuid_company = UUID(company_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid company_id format")
+    model_version = (
+        payload.model_version
+        or default_model_for_provider(resolve_provider())
+    ).strip()
+    prompt_version = (payload.prompt_version or "v1.0").strip()
 
-    company_result = await db.get(Company, uuid_company)
-    if company_result is None:
-        raise HTTPException(status_code=404, detail=f"Company {company_id} not found")
-
-    # 2. Validate thesis version if provided (Requirement 4.5)
-    if thesis_version_id:
-        try:
-            uuid_thesis = UUID(thesis_version_id)
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid thesis_version_id format")
-        
-        # Check that the thesis version exists and is linked to the company
-        thesis = await get_thesis_or_404(db, thesis_version_id)
-        # Verify the thesis is linked to the company
-        # In a full implementation, we'd check thesis.company_id == uuid_company
-
-    company = company_result
-
-    # 2. Create the research_analyses record
-    # (In a full implementation, we'd have the ResearchAnalysis model from the
-    #  Phase 3 migration 0002 and insert it via SQLAlchemy.  For now, we'll
-    #  construct the snapshot and enqueue the task.)
-
-    snapshot_id = str(uuid.uuid4())
-    now = func.now()  # SQL function for DB timestamp
-
-    # 3. Build the Research Snapshot
-    # This captures company profile, financial facts, calculations, filings,
-    # and evidence references at a point in time.
     try:
         snapshot = await build_research_snapshot(
             db=db,
-            company_id=uuid_company,
+            company_id=payload.company_id,
             model_version=model_version,
             prompt_version=prompt_version,
         )
-    except Exception as exc:
-        logger.error("Failed to build research snapshot: %s", exc, exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - surface a useful 422/500 to the caller
+        logger.exception("Failed to build research snapshot")
         raise HTTPException(
-            status_code=500,
-            detail=f"Could not build research snapshot: {exc}",
-        )
+            status_code=500, detail=f"Could not build research snapshot: {exc}"
+        ) from exc
 
-    # 4. Enqueue the run_debate Celery task
-    # The task will process the debate pipeline and update the research_analyses
-    # record with status, results, and linked snapshot.
+    analysis = ResearchAnalysis(
+        id=uuid.uuid4(),
+        company_id=payload.company_id,
+        thesis_version_id=payload.thesis_version_id,
+        status="queued",
+        model_version=model_version,
+        prompt_version=prompt_version,
+        data_version=snapshot.data_version,
+        snapshot_id=snapshot.snapshot_id,
+        debate_config={
+            "rounds": 3,
+            "agents": ["bull", "bear", "auditor", "judge"],
+        },
+    )
+    db.add(analysis)
+
+    # Commit before enqueueing so the worker can never race the insert.
+    await db.commit()
+
+    enqueue_mode = "celery"
     try:
-        # Construct the Celery task signature
-        task = celery_app.send_task(
-            "run_debate",
-            args=[
-                str(snapshot_id),
-                str(uuid_company),
-                model_version,
-                prompt_version,
-                str(thesis_version_id) if thesis_version_id else None,
-            ],
-            # In a full implementation, we'd also pass the task ID for status tracking
-        )
-    except Exception as exc:
-        logger.error("Failed to enqueue run_debate task: %s", exc, exc_info=True)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Could not enqueue debate task: {exc}",
-        )
+        from debate.tasks import run_debate
 
-    # 5. Return response with analysis_id and status URL
-    analysis_id = str(snapshot_id)  # reuse snapshot_id as analysis identifier
-    status_url = f"/api/v1/research/{analysis_id}"
+        run_debate.delay(str(analysis.id))
+    except Exception as exc:  # noqa: BLE001 - broker/network failure
+        logger.warning("Could not enqueue run_debate: %s", exc)
+        from config import settings
+
+        if not settings.RUN_DEBATE_INLINE_FALLBACK:
+            analysis.status = "failed"
+            analysis.error_message = f"Could not enqueue debate task: {exc}"
+            await db.commit()
+            raise HTTPException(
+                status_code=503,
+                detail="Debate queue is unavailable; please retry shortly.",
+            ) from exc
+
+        from debate.orchestrator import run_debate_pipeline
+
+        background_tasks.add_task(run_debate_pipeline, str(analysis.id))
+        enqueue_mode = "inline"
 
     return {
-        "analysis_id": analysis_id,
-        "status_url": status_url,
-        "company_id": company_id,
-        "snapshot_id": snapshot_id,
-        "model_version": model_version,
-        "prompt_version": prompt_version,
-        "status": "debate_enqueued",
-        "message": "Research analysis created.  Debate pipeline running in background.",
+        "analysis_id": str(analysis.id),
+        "company_id": str(analysis.company_id),
+        "snapshot_id": str(analysis.snapshot_id),
+        "status": analysis.status,
+        "model_version": analysis.model_version,
+        "prompt_version": analysis.prompt_version,
+        "enqueue_mode": enqueue_mode,
+        "status_url": f"/api/v1/research/{analysis.id}",
+        "stream_url": f"/api/v1/research/{analysis.id}/stream",
     }
 
 
 # ---------------------------------------------------------------------------
-# 3.12 GET /api/v1/research/{id} + /report
+# GET /api/v1/research/{id}
 # ---------------------------------------------------------------------------
 
-@router.get(
-    "/{analysis_id}",
-    summary="Get research analysis status and report",
-    description=(
-        "Returns the current status of a research analysis, including:\n"
-        "- Analysis ID, company, thesis version, and current status (draft, running, completed, failed)\n"
-        "- Model version, prompt version, and data version\n"
-        "- Snapshot ID linking to the immutable research snapshot\n"
-        "- Completion timestamp (if completed)\n"
-        "- Agent run summaries (Bull, Bear, Auditor, Judge)\n"
-        "- Full report when available (verdict, key findings, overall score)\n\n"
-        "Requirements: 8.8 (analysis status), 11.6 (judge report integration)"
-    ),
-)
+
+@router.get("/{analysis_id}", summary="Get research analysis status and report")
 async def get_research_analysis(
     analysis_id: str,
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Return research analysis status and report."""
-    from uuid import UUID
+) -> dict[str, Any]:
+    analysis = await _get_analysis(db, analysis_id)
 
-    try:
-        uuid_analysis = UUID(analysis_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid analysis_id format")
+    runs = (
+        await db.execute(
+            select(AgentRun)
+            .where(AgentRun.analysis_id == analysis.id)
+            .order_by(AgentRun.started_at.asc())
+        )
+    ).scalars().all()
 
-    # Look up the analysis record
-    # In a full implementation, we'd query the research_analyses table.
-    # For now, return a structured placeholder.
+    report = (
+        await db.execute(
+            select(JudgeReport)
+            .where(JudgeReport.analysis_id == analysis.id)
+            .order_by(JudgeReport.written_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    claim_count = (
+        await db.execute(
+            select(func.count(Claim.id)).where(Claim.analysis_id == analysis.id)
+        )
+    ).scalar_one()
+    message_count = (
+        await db.execute(
+            select(func.count(DebateMessage.id)).where(
+                DebateMessage.analysis_id == analysis.id
+            )
+        )
+    ).scalar_one()
+
+    assessment = analysis.assessment or {}
     return {
-        "analysis_id": analysis_id,
-        "company_id": analysis_id,  # placeholder
-        "status": "pending",  # would be fetched from DB
-        "model_version": "claude-3-5-sonnet-20240620",
-        "prompt_version": "v1.0",
-        "data_version": None,
-        "snapshot_id": None,
-        "completed_at": None,
-        "agent_runs": [],  # would be fetched from agent_runs table
-        "verdict": None,
-        "key_findings": None,
-        "overall_score": None,
-        "disclaimer_text": None,
+        "analysis_id": str(analysis.id),
+        "company_id": str(analysis.company_id),
+        "thesis_version_id": (
+            str(analysis.thesis_version_id) if analysis.thesis_version_id else None
+        ),
+        "snapshot_id": str(analysis.snapshot_id) if analysis.snapshot_id else None,
+        "status": analysis.status,
+        "model_version": analysis.model_version,
+        "prompt_version": analysis.prompt_version,
+        "data_version": analysis.data_version,
+        "error_message": analysis.error_message,
+        "created_at": _iso(analysis.created_at),
+        "started_at": _iso(analysis.started_at),
+        "completed_at": _iso(analysis.completed_at),
+        "claim_count": claim_count,
+        "debate_message_count": message_count,
+        "agent_runs": [_run_payload(run) for run in runs],
+        "assessment": assessment,
+        "judge_report": _report_payload(report) if report else None,
+        "verdict": report.verdict if report else assessment.get("verdict"),
+        "overall_score": (
+            report.overall_score
+            if report
+            else assessment.get("overall_score")
+        ),
+        "key_findings": (
+            report.key_findings if report else assessment.get("key_findings", [])
+        ),
+        "disclaimer_text": (
+            report.disclaimer_text
+            if report
+            else assessment.get("disclaimer_text")
+        ),
     }
 
 
 # ---------------------------------------------------------------------------
-# 3.13 GET /api/v1/research/{id}/claims
+# GET /api/v1/research/{id}/claims
 # ---------------------------------------------------------------------------
 
-@router.get(
-    "/{analysis_id}/claims",
-    summary="Get Claim Ledger for an analysis",
-    description=(
-        "Returns the full Claim Ledger for a research analysis, including:\n"
-        "- All claims extracted from Bull/Bear analyst outputs\n"
-        "- Category (growth, competitive, catalyst, risk, declining, threat, governance, other)\n"
-        "- Verification status (pending, verified, refuted, unverified, contradicted, inconclusive)\n"
-        "- Auditor justification for each status\n"
-        "- Judge scores (if analysis completed)\n"
-        "- Evidence references (accession numbers, section names, item numbers)\n\n"
-        "Requirements: 9.5 (claim ledger retrieval)"
-    ),
-)
+
+@router.get("/{analysis_id}/claims", summary="Get the Claim Ledger")
 async def get_research_claims(
     analysis_id: str,
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Return the Claim Ledger for a research analysis."""
-    from uuid import UUID
+) -> dict[str, Any]:
+    analysis = await _get_analysis(db, analysis_id)
 
-    try:
-        UUID(analysis_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid analysis_id format")
+    claims = (
+        await db.execute(
+            select(Claim)
+            .where(Claim.analysis_id == analysis.id)
+            .options(
+                selectinload(Claim.evidence),
+                selectinload(Claim.verification_results),
+            )
+            .order_by(Claim.created_at.asc(), Claim.claim_id.asc())
+        )
+    ).scalars().all()
 
-    # In a full implementation, we'd query the `claims` table filtered by
-    # analysis_id and join with evidence_references.
-    # For now, return a placeholder.
+    counts = {status: 0 for status in ClaimStatus.ALL}
+    payload: list[dict[str, Any]] = []
+    for claim in claims:
+        counts[claim.verification_status] = (
+            counts.get(claim.verification_status, 0) + 1
+        )
+        latest = max(
+            claim.verification_results,
+            key=lambda result: result.checked_at or datetime.min,
+            default=None,
+        )
+        payload.append(
+            {
+                "id": str(claim.id),
+                "claim_id": claim.claim_id,
+                "category": claim.category,
+                "statement": claim.statement,
+                "position": claim.position,
+                "verification_status": claim.verification_status,
+                "auditor_run_id": (
+                    str(claim.auditor_run_id) if claim.auditor_run_id else None
+                ),
+                "judge_score": claim.judge_score,
+                "judge_disclaimer": claim.judge_disclaimer,
+                "created_at": _iso(claim.created_at),
+                "evidence": [
+                    {
+                        "accession_number": evidence.accession_number,
+                        "filing_id": (
+                            str(evidence.filing_id) if evidence.filing_id else None
+                        ),
+                        "section_name": evidence.section_name,
+                        "item_number": evidence.item_number,
+                        "source_url": evidence.source_url,
+                        "excerpt": evidence.excerpt,
+                        "evidence_type": evidence.evidence_type,
+                        "extracted_value": (
+                            float(evidence.extracted_value)
+                            if evidence.extracted_value is not None
+                            else None
+                        ),
+                    }
+                    for evidence in claim.evidence
+                ],
+                "verification": (
+                    {
+                        "result": latest.result,
+                        "justification": latest.justification,
+                        "period_check": latest.period_check,
+                        "context_check": latest.context_check,
+                        "checked_at": _iso(latest.checked_at),
+                    }
+                    if latest
+                    else None
+                ),
+            }
+        )
+
     return {
-        "analysis_id": analysis_id,
-        "claims": [],  # would be fetched from DB
-        "total": 0,
+        "analysis_id": str(analysis.id),
+        "claims": payload,
+        "total": len(payload),
+        "status_counts": counts,
     }
 
 
 # ---------------------------------------------------------------------------
-# 3.14 GET /api/v1/research/{id}/verification
+# GET /api/v1/research/{id}/verification
 # ---------------------------------------------------------------------------
+
 
 @router.get(
     "/{analysis_id}/verification",
     summary="Get Auditor verification results",
-    description=(
-        "Returns the Auditor verification results for a research analysis,\n"
-        "- Mapping of claim_id → verification status (one of 6 allowed values)\n"
-        "- Justification text for each status\n"
-        "- Period check results (pass/fail/n/a)\n"
-        "- Context check results\n"
-        "- Contradiction findings between claims\n\n"
-        "Requirements: 10.6 (verification status exhaustiveness), 10.1-10.5 (auditor process)"
-    ),
 )
 async def get_verification_results(
     analysis_id: str,
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Return Auditor verification results."""
-    from uuid import UUID
+) -> dict[str, Any]:
+    analysis = await _get_analysis(db, analysis_id)
 
-    try:
-        UUID(analysis_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid analysis_id format")
+    claims = (
+        await db.execute(
+            select(Claim)
+            .where(Claim.analysis_id == analysis.id)
+            .options(selectinload(Claim.verification_results))
+            .order_by(Claim.claim_id.asc())
+        )
+    ).scalars().all()
 
-    # In a full implementation, we'd query the verification_results table
-    # joined with claims.
+    results: dict[str, dict[str, Any]] = {}
+    counts = {status: 0 for status in ClaimStatus.ALL}
+    for claim in claims:
+        latest = max(
+            claim.verification_results,
+            key=lambda result: result.checked_at or datetime.min,
+            default=None,
+        )
+        status = latest.result if latest else claim.verification_status
+        counts[status] = counts.get(status, 0) + 1
+        results[claim.claim_id] = {
+            "status": status,
+            "justification": latest.justification if latest else None,
+            "period_check": latest.period_check if latest else None,
+            "context_check": latest.context_check if latest else None,
+            "contradictions": latest.contradictions if latest else None,
+            "checked_at": _iso(latest.checked_at) if latest else None,
+        }
+
     return {
-        "analysis_id": analysis_id,
-        "verification_results": {},  # would be fetched from DB
-        "total_claims": 0,
+        "analysis_id": str(analysis.id),
+        "status": analysis.status,
+        "verification_results": results,
+        "verification_summary": counts,
+        "total_claims": len(results),
     }
 
 
 # ---------------------------------------------------------------------------
-# 3.15 GET /api/v1/research/{id}/judge
+# GET /api/v1/research/{id}/judge
 # ---------------------------------------------------------------------------
 
-@router.get(
-    "/{analysis_id}/judge",
-    summary="Get Judge report for an analysis",
-    description=(
-        "Returns the Independent Judge report for a completed research analysis,\n"
-        "- Overall weighted score (0-100) with score breakdown (accuracy/evidence/reasoning/counterargument/uncertainty)\n"
-        "- Verdict: supports | contradicts | draw | inconclusive\n"
-        "- Mandatory disclaimer text about AI-generated content\n"
-        "- Key findings (top 3 from the evidence)\n"
-        "- Analysis summary and company context\n"
-        "- Timestamp of when the judge rendered the verdict\n\n"
-        "Requirements: 11.6 (judge report), 11.7 (draw/inconclusive support)"
-    ),
-)
+
+@router.get("/{analysis_id}/judge", summary="Get the Judge report")
 async def get_judge_report(
     analysis_id: str,
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    """Return the Judge report for a research analysis."""
-    from uuid import UUID
+) -> dict[str, Any]:
+    analysis = await _get_analysis(db, analysis_id)
 
-    try:
-        UUID(analysis_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid analysis_id format")
+    report = (
+        await db.execute(
+            select(JudgeReport)
+            .where(JudgeReport.analysis_id == analysis.id)
+            .order_by(JudgeReport.written_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
 
-    # In a full implementation, we'd query the judge_reports table.
-    return {
-        "analysis_id": analysis_id,
-        "overall_score": None,
-        "score_breakdown": None,
-        "verdict": None,
-        "disclaimer_text": None,
-        "key_findings": None,
-    }
+    if report is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Judge report is not available yet "
+                f"(analysis status: {analysis.status})"
+            ),
+        )
+
+    payload = _report_payload(report)
+    payload.update(
+        {
+            "analysis_id": str(analysis.id),
+            "company_id": str(analysis.company_id),
+            "model_version": analysis.model_version,
+            "prompt_version": analysis.prompt_version,
+            "analysis_completed_at": _iso(analysis.completed_at),
+        }
+    )
+    return payload
 
 
 # ---------------------------------------------------------------------------
-# 3.17 GET /api/v1/research/{id}/stream (SSE)
+# GET /api/v1/research/{id}/stream
 # ---------------------------------------------------------------------------
 
-@router.get(
-    "/{analysis_id}/stream",
-    summary="SSE endpoint for live analysis progress",
-    description=(
-        "Server-Sent Events endpoint that pushes analysis status updates\n"
-        "to the frontend in real-time without polling.  Events include:\n"
-        "- Status changes (draft → running → completed/failed)\n"
-        "- Agent stage transitions (Bull started, Bear started, etc.)\n"
-        "- Claim extraction progress\n"
-        "- Auditor verification updates\n"
-        "- Judge verdict when available\n"
-        "- SSE comment format: `data: <json payload>\\n\\n`\n\n"
-        "Requirements: 8.5 (SSE live progress)"
-    ),
-)
+
+@router.get("/{analysis_id}/stream", summary="SSE live analysis progress")
 async def research_analysis_stream(
     analysis_id: str,
-) -> dict:
-    """SSE endpoint for live progress streaming.
-
-    Returns an SSE-compatible response.  The actual event generation would
-    be handled by a background task that yields SSE-formatted strings.
-    """
-    from fastapi.responses import StreamingResponse
-    import asyncio
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    analysis = await _get_analysis(db, analysis_id)
 
     async def event_generator():
-        # In a full implementation, this would yield SSE events as the
-        # debate pipeline progresses via Celery task updates.
-        # For now, yield a single initial event and keep connection alive.
-        initial = {
-            "type": "initial",
-            "analysis_id": analysis_id,
-            "status": "enqueued",
-            "message": "Research debate enqueued.  Connecting to live stream..."
-        }
-        yield f"data: {json.dumps(initial)}\\n\\n"
-        # Keep connection alive
-        try:
-            while True:
-                await asyncio.sleep(15)
-                keepalive = {
-                    "type": "keepalive",
-                    "analysis_id": analysis_id,
-                    "status": "enqueued",
-                }
-                yield f"data: {json.dumps(keepalive)}\\n\\n"
-        except asyncio.CancelledError:
-            pass
+        last_payload: Optional[str] = None
+        idle_ticks = 0
+
+        while True:
+            try:
+                async with AsyncSessionLocal() as session:
+                    current = await session.get(ResearchAnalysis, analysis.id)
+                    if current is None:
+                        yield (
+                            "data: "
+                            + json.dumps(
+                                {
+                                    "type": "error",
+                                    "analysis_id": analysis_id,
+                                    "message": "Analysis no longer exists.",
+                                }
+                            )
+                            + "\n\n"
+                        )
+                        return
+
+                    claim_count = (
+                        await session.execute(
+                            select(func.count(Claim.id)).where(
+                                Claim.analysis_id == analysis.id
+                            )
+                        )
+                    ).scalar_one()
+                    latest_report = (
+                        await session.execute(
+                            select(JudgeReport)
+                            .where(JudgeReport.analysis_id == analysis.id)
+                            .order_by(JudgeReport.written_at.desc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+
+                    terminal = current.status in ("completed", "failed")
+                    payload = {
+                        "type": "complete" if terminal else "status",
+                        "analysis_id": str(current.id),
+                        "status": current.status,
+                        "claim_count": claim_count,
+                        "verdict": latest_report.verdict if latest_report else None,
+                        "overall_score": (
+                            latest_report.overall_score if latest_report else None
+                        ),
+                        "error_message": current.error_message,
+                        "updated_at": _iso(current.completed_at or current.started_at),
+                    }
+
+                encoded = json.dumps(jsonable_encoder(payload))
+                if encoded != last_payload:
+                    yield f"data: {encoded}\n\n"
+                    last_payload = encoded
+                    idle_ticks = 0
+                else:
+                    idle_ticks += 1
+                    if idle_ticks >= 8:
+                        yield ": keepalive\n\n"
+                        idle_ticks = 0
+
+                if terminal:
+                    return
+                await asyncio.sleep(2.0)
+            except asyncio.CancelledError:
+                return
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
