@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from celery import shared_task
 
 from config import settings
-from sec_ingestion.edgar_client import EdgarClient, EdgarAPIError
+from sec_ingestion.edgar_client import EdgarAPIError
 
 from database import get_sync_db
 from sqlalchemy import select, and_, or_, func
@@ -30,35 +30,44 @@ _MAX_CONCURRENCY = 10
 
 
 # ---------------------------------------------------------------------------
+# Helper — run async EDGAR client calls from sync context
+# ---------------------------------------------------------------------------
+
+def _run_async(coro):
+    """Execute an awaitable in a fresh event loop and return its result."""
+    return asyncio.run(coro)
+
+
+# ---------------------------------------------------------------------------
 # Helper: fetch all filings for a company from EDGAR submissions JSON
 # ---------------------------------------------------------------------------
 
-async def _fetch_company_filings_from_edgar(cik: str) -> list[dict[str, str]]:
+async def _fetch_company_filings_from_edgar(cik: str) -> list[dict[str, Any]]:
     """Fetch the full filing list for a company from EDGAR submissions.
 
     Returns a list of dicts with keys: accession_number, form_type,
     filing_date, document_url, description.
     """
-    async filings: list[dict[str, str]] = []
+    filings: list[dict[str, Any]] = []
     padded_cik = cik.strip().lstrip("0").zfill(10)
 
     async with EdgarClient() as client:
         try:
             submissions = await client.get_submissions(cik)
-            # submissions.json has: { "filings": { "recent": { "accessionNumber": [...], "filingDate": [...], "form": [...], "primaryDocument": [...] } } }
             recent = submissions.get("filings", {}).get("recent", {})
             accession_numbers = recent.get("accessionNumber", [])
             filing_dates = recent.get("filingDate", [])
             forms = recent.get("form", [])
             primary_documents = recent.get("primaryDocument", [])
 
-            # zip all lists together (they should be the same length)
             for acc, fdate, frm, doc in zip(
                 accession_numbers, filing_dates, forms, primary_documents
             ):
-                # Build document URL — SEC stores docs at Archives path
                 accession_nodash = acc.replace("-", "")
-                doc_url = f"{settings.EDGAR_BASE_ARCHIVES_PATH or 'https://www.sec.gov/Archives/edgar/data'}/{cik.strip()}/{acc}/" + doc
+                doc_url = (
+                    f"https://www.sec.gov/Archives/edgar/data/{cik.strip()}/{acc_nodash}/"
+                    + doc
+                )
 
                 filings.append(
                     {
@@ -66,7 +75,7 @@ async def _fetch_company_filings_from_edgar(cik: str) -> list[dict[str, str]]:
                         "form_type": frm,
                         "filing_date": fdate,
                         "document_url": doc_url,
-                        "description": "",  # will be populated if needed
+                        "description": "",
                     }
                 )
         except EdgarAPIError as exc:
@@ -78,7 +87,6 @@ async def _fetch_company_filings_from_edgar(cik: str) -> list[dict[str, str]]:
                 "Unexpected error fetching EDGAR submissions for CIK %s: %s", cik, exc
             )
 
-    # Sort by filing_date descending so newest is first
     filings.sort(key=lambda f: f.get("filing_date", ""), reverse=True)
     return filings
 
@@ -87,18 +95,16 @@ async def _fetch_company_filings_from_edgar(cik: str) -> list[dict[str, str]]:
 # Helper: check a single company for new filings
 # ---------------------------------------------------------------------------
 
-async def _check_company_filings(company_id: str, cik: str | None, last_accession: str | None) -> list[dict[str, str]]:
-    """Check if a company has new SEC filings since last_accession_number.
-
-    Returns a list of new filing records (empty list if none or on error).
-    """
-    new_filings: list[dict[str, str]] = []
+async def _check_company_filings_async(
+    company_id: str, cik: str | None, last_accession: str | None
+) -> list[dict[str, Any]]:
+    """Async version: check if a company has new SEC filings since last_accession_number."""
+    new_filings: list[dict[str, Any]] = []
 
     if not cik:
         logger.debug("No CIK available for company %s, skipping EDGAR check", company_id)
         return new_filings
 
-    # Fetch current filings from EDGAR
     try:
         current_filings = await _fetch_company_filings_from_edgar(cik)
     except Exception as exc:
@@ -113,33 +119,34 @@ async def _check_company_filings(company_id: str, cik: str | None, last_accessio
     if not current_filings:
         return new_filings
 
-    # The EDGAR submissions are already sorted newest-first by filing_date.
-    # If last_accession matches the first entry, we're up to date.
+    # EDGAR submissions are newest-first by filing_date.
     if last_accession and current_filings[0]["accession_number"] == last_accession:
-        # No new filings since last check
-        return new_filings
+        return new_filings  # no new filings since last check
 
-    # Determine which filings are new (accession numbers after last_accession)
-    new_accessions: set[str] = set()
+    # Determine new accession numbers
+    new_accessions: set = set()
     if last_accession:
         for f in current_filings:
             if f["accession_number"] == last_accession:
-                # Found the marker; everything after this point is new
                 break
             new_accessions.add(f["accession_number"])
-        # If we never found last_accession, ALL current filings are new
         if last_accession not in (f["accession_number"] for f in current_filings):
             new_accessions = set(f["accession_number"] for f in current_filings)
     else:
-        # No previous tracker — all current filings are new
         new_accessions = set(f["accession_number"] for f in current_filings)
 
-    # Build new filing records
     for f in current_filings:
         if f["accession_number"] in new_accessions:
             new_filings.append(f)
 
     return new_filings
+
+
+def _check_company_filings(
+    company_id: str, cik: str | None, last_accession: str | None
+) -> list[dict[str, Any]]:
+    """Sync wrapper: run the async checker via asyncio.run()."""
+    return _run_async(_check_company_filings_async(company_id, cik, last_accession))
 
 
 # ---------------------------------------------------------------------------
@@ -154,15 +161,12 @@ def check_watchlist_for_new_filings(self, user_id: str):
     1. Fetches all watchlists and their companies for the user
     2. For each company, checks the filing_trackers table for the last
        known accession number
-    3. Queries SEC EDGAR for current filings via get_submissions()
+    3. Queries SEC EDGAR for current filings
     4. If new filings are found, creates user_alerts entries
     5. Updates filing_trackers with the latest accession numbers
     """
     logger.info("Starting filing check for user %s", user_id)
 
-    from database import AsyncSessionLocal
-
-    # Use sync session since we're in a Celery task
     with get_sync_db() as db:
         # Fetch watchlists for this user
         try:
@@ -199,8 +203,7 @@ def check_watchlist_for_new_filings(self, user_id: str):
 
                 last_accession = tracker.last_accession_number if tracker else None
 
-                # CIK lookup: we need the CIK for this company.
-                # Look it up from the companies table.
+                # CIK lookup from the companies table
                 company_query = select("companies").where("companies.c.id" == company_id)
                 company_result = db.execute(company_query)
                 db_company = company_result.fetchone()
@@ -211,8 +214,8 @@ def check_watchlist_for_new_filings(self, user_id: str):
 
                 cik = db_company.cik
 
-                # Check for new filings
-                new_filings = await _check_company_filings(company_id, cik, last_accession)
+                # Check for new filings (sync wrapper around async EDGAR calls)
+                new_filings = _check_company_filings(company_id, cik, last_accession)
 
                 if new_filings:
                     logger.info(
@@ -303,4 +306,4 @@ def check_watchlist_for_new_filings(self, user_id: str):
                         db.commit()
 
     logger.info("Filing check completed for user %s", user_id)
-    return {"user_id": user_id, "watchlists_checked": len(watchlists) if 'watchlists' in dir() else 0}
+    return {"user_id": user_id, "status": "completed"}
