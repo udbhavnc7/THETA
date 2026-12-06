@@ -9,10 +9,10 @@ code — satisfying Requirement 17.6.
 from __future__ import annotations
 
 import json
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import field_validator, model_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -98,30 +98,28 @@ class Settings(BaseSettings):
     EDGAR_USER_AGENT: str = "THETA-Platform/1.0 (contact@theta.example)"
 
     # ── CORS ──────────────────────────────────────────────────────────────────
-    # Allowed origins for the FastAPI CORS middleware.  Render/.env provide a
-    # comma-separated string ("http://a,http://b"); NoDecode stops
-    # pydantic-settings from JSON-decoding it (which crashes startup with a
-    # SettingsError), and the validator below splits it into a list.  A JSON
-    # array string ('["http://a"]') is also accepted.
-    CORS_ORIGINS: Annotated[list[str], NoDecode] = [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ]
+    # Allowed origins for the FastAPI CORS middleware.  The env var is read as
+    # a plain string ("http://a,http://b" or a JSON array string) so that
+    # pydantic-settings never attempts to JSON-decode it into a list (which
+    # crashes startup with a SettingsError on Render).  ``CORS_ORIGINS`` below
+    # exposes it as a list for the FastAPI middleware.
+    CORS_ORIGINS_RAW: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000",
+        validation_alias="CORS_ORIGINS",
+    )
 
-    @field_validator("CORS_ORIGINS", mode="before")
-    @classmethod
-    def _split_cors_origins(cls, value: object) -> object:
-        if isinstance(value, str):
-            text = value.strip()
-            if text.startswith("["):
-                try:
-                    parsed = json.loads(text)
-                except json.JSONDecodeError:
-                    parsed = None
-                if isinstance(parsed, list):
-                    return [str(item).strip() for item in parsed if str(item).strip()]
-            return [part.strip() for part in text.split(",") if part.strip()]
-        return value
+    @property
+    def CORS_ORIGINS(self) -> list[str]:
+        text = (self.CORS_ORIGINS_RAW or "").strip()
+        if text.startswith("["):
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        return [part.strip() for part in text.split(",") if part.strip()]
+
     # Optional regex for additional origins (e.g. https://.*\.onrender\.com)
     CORS_ORIGIN_REGEX: str | None = None
 
