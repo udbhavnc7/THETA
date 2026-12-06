@@ -84,20 +84,23 @@ This plan implements the THETA financial research intelligence platform across s
 - [x] 2.9 Scaffold Next.js 14 app in `/frontend` with Tailwind CSS, shadcn/ui, and TypeScript; configure API base URL via environment variable
   _Requirements: 15.1_
 
-- [~] 2.10 Build Company Search page (`/discover`) with debounced search input, results list showing name/ticker/exchange, and navigation to Company page
+- [x] 2.10 Build Company Search page (`/discover`) with debounced search input, results list showing name/ticker/exchange, and navigation to Company page
   _Requirements: 1.1, 1.2_
 
-- [~] 2.11 Build Company Overview page (`/companies/[id]`) showing profile fields, with labeled "Data unavailable" placeholders for missing fields
+- [x] 2.11 Build Company Overview page (`/companies/[id]`) showing profile fields, with labeled "Data unavailable" placeholders for missing fields
   _Requirements: 2.1, 2.2, 2.3_
 
-- [~] 2.12 Build Financial Statements page (`/companies/[id]/financials`) with annual/quarterly toggle, four-period side-by-side view, per-cell source inspection drawer
+- [x] 2.12 Build Financial Statements page (`/companies/[id]/financials`) with annual/quarterly toggle, four-period side-by-side view, per-cell source inspection drawer
   _Requirements: 3.1, 3.2, 3.3, 3.6_
 
-- [~] 2.13 Build Filing Explorer page (`/companies/[id]/filings`) with filing list, section navigation, and in-document text search
+- [x] 2.13 Build Filing Explorer page (`/companies/[id]/filings`) with filing list, section navigation, and in-document text search
   _Requirements: 5.1, 5.2, 5.3, 5.4_
 
 - [~] 2.14 Write API integration tests for all Phase 2 endpoints using pytest and a test database
   _Requirements: 2.1, 3.1, 4.1, 5.1_
+
+- [~] 2.8 Add a database-level constraint (trigger or application guard) that prevents any UPDATE or DELETE on the `research_snapshots` table
+  _Requirements: 7.3_
 
 ---
 
