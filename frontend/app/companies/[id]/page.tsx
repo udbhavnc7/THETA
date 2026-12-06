@@ -1,119 +1,106 @@
-import type { PageParams, Page } from "next"
+"use client"
+
+import Link from "next/link"
+import { useParams, useRouter } from "next/navigation"
 import { useEffect, useState } from "react"
 
-export const metadata = {
-  title: "THETA — Company Overview",
-  description: "Company profile and financial data",
-}
+import TopBar from "../../../components/TopBar"
+import { CompanyProfile, api } from "../../../lib/api"
 
-interface CompanyProfile {
-  id: string
-  cik: string
-  name: string
-  sector: string | null
-  industry: string | null
-  hq: string | null
-  exchange: string | null
-  ticker: string | null
-  created_at: string
-}
-
-export default function CompanyProfilePage(): React.ReactElement {
-  // In a real app, we'd read the company_id from URL params
-  // and fetch data from the API. For now, show a placeholder.
+export default function CompanyPage() {
+  const params = useParams<{ id: string }>()
+  const router = useRouter()
+  const companyId = params?.id
   const [company, setCompany] = useState<CompanyProfile | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
 
   useEffect(() => {
-    // Placeholder: would fetch /api/v1/companies/{id}
-    const mockCompany: CompanyProfile = {
-      id: "1",
-      cik: "0000320193",
-      name: "Apple Inc.",
-      sector: "Technology",
-      industry: "Consumer Electronics",
-      hq: "Cupertino, CA",
-      exchange: "NASDAQ",
-      ticker: "AAPL",
-      created_at: new Date().toISOString(),
-    }
-    setCompany(mockCompany)
-  }, [])
+    if (!companyId) return
+    api<CompanyProfile>(`/api/v1/companies/${companyId}`)
+      .then(setCompany)
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : "Failed to load company"),
+      )
+  }, [companyId])
 
-  if (!company) {
-    return (
-      <main className="min-h-screen bg-background p-8">
-        <h1 className="text-4xl font-bold mb-6">
-          Company Overview
-        </h1>
-        <p className="text-lg text-muted-foreground">
-          Loading company profile...
-        </p>
-      </main>
-    )
+  async function startResearch() {
+    if (!companyId) return
+    setStarting(true)
+    setError(null)
+    try {
+      const analysis = await api<{ analysis_id: string }>("/api/v1/research", {
+        method: "POST",
+        body: JSON.stringify({ company_id: companyId }),
+      })
+      router.push(`/debate/${analysis.analysis_id}`)
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Could not start research: ${err.message}`
+          : "Could not start research",
+      )
+      setStarting(false)
+    }
   }
 
   return (
-    <main className="min-h-screen bg-background p-8">
-      <h1 className="text-4xl font-bold mb-8">
-        {company.name}
-      </h1>
+    <>
+      <TopBar />
+      <main className="shell py-16">
+        <Link href="/discover" className="nav-link">
+          ← Discover
+        </Link>
 
-      <div className="grid grid-cols-2 gap-6 mb-8">
-        <div>
-          <h2 className="text-xl font-medium mb-4">Profile</h2>
-          <dl className="space-y-2">
-            <dt className="font-medium">Ticker</dt>
-            <dd>{company.ticker ?? "N/A"}</dd>
+        {error && (
+          <p className="mt-6 rounded-lg border border-white/20 bg-white/[0.04] px-4 py-3 text-sm text-white/70">
+            {error}
+          </p>
+        )}
 
-            <dt className="font-medium">CIK</dt>
-            <dd>{company.cik}</dd>
+        {!company && !error && <div className="shimmer mt-8 h-56 rounded-xl" />}
 
-            <dt className="font-medium">Sector</dt>
-            <dd>{company.sector ?? "N/A"}</dd>
+        {company && (
+          <>
+            <p className="eyebrow mt-8 mb-3">
+              {company.ticker ?? "Unlisted"} · {company.exchange ?? "—"}
+            </p>
+            <h1 className="display text-4xl sm:text-6xl">{company.name}</h1>
+            <p className="mono mt-3 text-[11px] text-white/35">
+              CIK {company.cik}
+            </p>
 
-            <dt className="font-medium">Industry</dt>
-            <dd>{company.industry ?? "N/A"}</dd>
+            <div className="mt-10 grid gap-5 sm:grid-cols-3">
+              {[
+                ["Sector", company.sector],
+                ["Industry", company.industry],
+                ["Headquarters", company.hq],
+              ].map(([label, value]) => (
+                <div key={label} className="card p-5">
+                  <p className="eyebrow mb-2">{label}</p>
+                  <p className="text-sm text-white/70">{value ?? "Not available"}</p>
+                </div>
+              ))}
+            </div>
 
-            <dt className="font-medium">HQ</dt>
-            <dd>{company.hq ?? "N/A"}</dd>
-
-            <dt className="font-medium">Exchange</dt>
-            <dd>{company.exchange ?? "N/A"}</dd>
-          </dl>
-        </div>
-
-        <div>
-          <h2 className="text-xl font-medium mb-4">Metadata</h2>
-          <dl className="space-y-2">
-            <dt className="font-medium">Created At</dt>
-            <dd>{new Date(company.created_at).toLocaleDateString()}</dd>
-          </dl>
-        </div>
-      </div>
-
-      <div>
-        <h2 className="text-xl font-medium mb-4">Actions</h2>
-        <p className="text-muted-foreground mb-4">
-          View financial statements, filings, or start a research analysis.
-        </div>
-        <div className="grid grid-cols-2 gap-2 mt-4">
-          <a
-            href="/companies/[id]/financials"
-            className="rounded-md bg-primary-600 px-4 py-2 text-white font-medium hover:bg-primary-700 transition-colors">
-            Financial Statements
-          </a>
-          <a
-            href="/companies/[id]/filings"
-            className="rounded-md bg-secondary-600 px-4 py-2 text-white font-medium hover:bg-secondary-700 transition-colors">
-            Filing Explorer
-          </a>
-          <a
-            href="/debate/[analysisId]"
-            className="rounded-md bg-accent-600 px-4 py-2 text-white font-medium hover:bg-accent-700 transition-colors">
-            Start Research
-          </a>
-        </div>
-      </div>
-    </main>
+            <div className="mt-10 flex flex-wrap gap-3">
+              <Link href={`/companies/${company.id}/financials`} className="btn btn-ghost">
+                Financials
+              </Link>
+              <Link href={`/companies/${company.id}/filings`} className="btn btn-ghost">
+                Filings
+              </Link>
+              <button
+                className="btn btn-solid"
+                onClick={startResearch}
+                disabled={starting}
+              >
+                {starting ? "Starting debate…" : "Run AI debate"}
+              </button>
+            </div>
+          </>
+        )}
+      </main>
+    </>
   )
 }

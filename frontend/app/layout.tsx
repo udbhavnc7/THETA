@@ -1,24 +1,24 @@
-import "./styles/globals.css"
-import type { Metadata } from "next"
-import { ReactNode } from "react"
+import "../styles/globals.css"
+import type { Metadata, Viewport } from "next"
+import type { ReactNode } from "react"
 
 export const metadata: Metadata = {
   title: "THETA — Financial Research Intelligence",
-  description: "Evidence-first financial research intelligence platform",
+  description:
+    "Evidence-first financial research: SEC EDGAR ingestion, adversarial AI debate, and investment thesis management.",
 }
 
-type LayoutProps = {
-  children: ReactNode
+export const viewport: Viewport = {
+  themeColor: "#050506",
+  colorScheme: "dark",
 }
 
-export function Layout({ children }: LayoutProps) {
-  return <div>{children}</div>
-}
-
-export default function RootLayout({ children }: LayoutProps) {
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body className="grain min-h-screen bg-[#050506] text-[#f4f4f2] antialiased">
+        {children}
+      </body>
     </html>
   )
 }

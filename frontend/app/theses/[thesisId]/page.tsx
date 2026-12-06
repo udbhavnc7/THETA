@@ -1,213 +1,172 @@
-import type { PageParams, Page } from "next"
-import { useEffect, useState } from "react"
-import { Container, Card, Table, TableRow, TableCell, TableHead, Badge, Chip, Box, AlertDivider, Chip as MChip } from "@mui/material"
-import sucrose from "lucide-react"
-import { useParams } from "react-router-dom"
+"use client"
 
-interface ThesisVersion {
-  version_number: number
-  content: string
-  assumptions: string[]
-  catalysts: string[]
-  created_at: string
-  invalidation_reason: string | null
-}
+import Link from "next/link"
+import { useParams } from "next/navigation"
+import { FormEvent, useCallback, useEffect, useState } from "react"
 
-interface ThesisDetailState {
-  thesis: {
-    id: string
-    title: string
-    status: string
-    investment_horizon: string | null
-    catalysts: string[]
-    assumptions: string[]
-    change_reason: string | null
-    created_at: string
-  }
-  versions: ThesisVersion[]
-  loading: boolean
-  error: string | null
-}
+import TopBar from "../../../components/TopBar"
+import { ThesisDetail, api } from "../../../lib/api"
 
-export const metadata = {
-  title: "THETA — Thesis Detail",
-  description: "View thesis details and version history",
-}
+export default function ThesisDetailPage() {
+  const params = useParams<{ thesisId: string }>()
+  const thesisId = params?.thesisId
+  const [thesis, setThesis] = useState<ThesisDetail | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [content, setContent] = useState("")
+  const [reason, setReason] = useState("")
+  const [saving, setSaving] = useState(false)
 
-interface ThesisStatusChip {
-  status: string
-  color: "primary" | "secondary" | "warning" | "default"
-}
-
-const statusColors: Record<string, ThesisStatusChip["color"]> = {
-  Draft: "secondary",
-  "Under Review": "primary",
-  Active: "success",
-  Strengthened: "primary",
-  Weakened: "warning",
-  Invalidated: "error",
-  Archived: "default",
-}
-
-export default function ThesisDetailPage(): JSX.Element {
-  const { thesisId } = useParams<PageParams>()
-  const [state, setState] = useState<ThesisDetailState>({
-    thesis: {
-      id: thesisId || "",
-      title: "",
-      status: "Draft",
-      investment_horizon: null,
-      catalysts: [],
-      assumptions: [],
-      change_reason: null,
-      created_at: new Date().toISOString(),
-    },
-    versions: [],
-    loading: true,
-    error: null,
-  })
-
-  useEffect(() => {
+  const load = useCallback(() => {
     if (!thesisId) return
-
-    // Fetch thesis details from API
-    fetch(`/api/v1/theses/${thesisId}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setState({
-          thesis: {
-            id: data.id || thesisId,
-            title: data.title || "Unknown",
-            status: data.status || "Draft",
-            investment_horizon: data.investment_horizon,
-            catalysts: data.catalysts || [],
-            assumptions: data.assumptions_json || [],
-            change_reason: data.change_reason,
-            created_at: data.created_at || new Date().toISOString(),
-          },
-          versions: data.versions || [],
-          loading: false,
-        })
-      })
-      .catch((err) => {
-        console.error("Failed to fetch thesis detail:", err)
-        setState({
-          thesis: {
-            id: thesisId || "",
-            title: "Unknown",
-            status: "Draft",
-            investment_horizon: null,
-            catalysts: [],
-            assumptions: [],
-            change_reason: null,
-            created_at: new Date().toISOString(),
-          },
-          versions: [],
-          loading: false,
-          error: "Failed to load thesis detail. Please try again.",
-        })
-      })
+    api<ThesisDetail>(`/api/v1/theses/${thesisId}`)
+      .then(setThesis)
+      .catch((err) =>
+        setError(err instanceof Error ? err.message : "Failed to load thesis"),
+      )
   }, [thesisId])
 
-  if (state.loading) {
-    return (
-      <Container sx={{ pt: 4, pb: 4 }}>
-        <h1>Thesis Detail</h1>
-        <Box sx={{ my: 4 }}>
-          <Loader size="large" />
-        </Box>
-      </Container>
-    )
-  }
+  useEffect(load, [load])
 
-  if (state.error) {
-    return (
-      <Container sx={{ pt: 4, pb: 4 }}>
-        <h1>Thesis Detail</h1>
-        <AlertDivider />
-        <p>{state.error}</p>
-        <Button variant="contained" onClick={() => window.history.back()}>
-          Go Back
-        </Button>
-      </Container>
-    )
+  async function addVersion(event: FormEvent) {
+    event.preventDefault()
+    if (!thesisId || !content.trim()) return
+    setSaving(true)
+    setError(null)
+    try {
+      await api(`/api/v1/theses/${thesisId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          content: content.trim(),
+          change_reason: reason.trim() || undefined,
+        }),
+      })
+      setContent("")
+      setReason("")
+      load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add version")
+    } finally {
+      setSaving(false)
+    }
   }
-
-  const statusColor = statusColors[state.thesis.status] || "default"
 
   return (
-    <Container sx={{ pt: 4, pb: 4 }}>
-      <h1>Thesis Detail</h1>
+    <>
+      <TopBar />
+      <main className="shell py-16">
+        <Link href="/theses" className="nav-link">
+          ← All theses
+        </Link>
 
-      <Card sx={{ width: "100%" }}>
-        <CardHeader>
-          <Box component="div" sx={{ display: "flex", alignItems: "center", mb: 2 }}>
-            <MChip
-              label={state.thesis.status}
-              sx={{ mr: 2, color: statusColor === "success" ? "green.A700" : statusColor }}
-            />
-            <Box>
-              <h3>{state.thesis.title}</h3>
-              <span style={{ fontSize: "0.875rem", color: "text.secondary" }}>
-                {state.thesis.created_at ? new Date(state.thesis.created_at).toLocaleDateString() : ""}
+        {error && (
+          <p className="mt-6 rounded-lg border border-white/20 bg-white/[0.04] px-4 py-3 text-sm text-white/70">
+            {error}
+          </p>
+        )}
+
+        {!thesis && !error && <div className="shimmer mt-8 h-48 rounded-xl" />}
+
+        {thesis && (
+          <>
+            <div className="mt-8 flex flex-wrap items-center gap-3">
+              <span className="tag">{thesis.status}</span>
+              <span className="mono text-[11px] text-white/35">
+                {thesis.version_count} version{thesis.version_count === 1 ? "" : "s"}
               </span>
-            </Box>
-          </Box>
-          <AlertDivider />
-        </CardHeader>
+            </div>
+            <h1 className="display mt-4 text-4xl sm:text-6xl">{thesis.title}</h1>
+            <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/45">
+              Horizon: {thesis.investment_horizon || "not specified"} · Company{" "}
+              <span className="mono text-white/60">{thesis.company_id}</span>
+            </p>
 
-        <CardContent>
-          <Box sx={{ mb: 3 }}>
-            <strong>Investment Horizon:</strong> {state.thesis.investment_horizon || "Not specified"}
-          </Box>
+            {(thesis.catalysts.length > 0 || thesis.assumptions_json.length > 0) && (
+              <div className="mt-8 grid gap-5 md:grid-cols-2">
+                <div className="card p-6">
+                  <p className="eyebrow mb-4">Catalysts</p>
+                  {thesis.catalysts.length === 0 && (
+                    <p className="text-sm text-white/35">None recorded.</p>
+                  )}
+                  <ul className="space-y-2 text-sm text-white/60">
+                    {thesis.catalysts.map((item) => (
+                      <li key={item}>· {item}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="card p-6">
+                  <p className="eyebrow mb-4">Assumptions</p>
+                  {thesis.assumptions_json.length === 0 && (
+                    <p className="text-sm text-white/35">None recorded.</p>
+                  )}
+                  <ul className="space-y-2 text-sm text-white/60">
+                    {thesis.assumptions_json.map((item) => (
+                      <li key={item}>· {item}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
 
-          <Box component="div" sx={{ mb: 3 }}>
-            <strong>Catalysts:</strong> {state.thesis.catalysts.length > 0 ? state.thesis.catalysts.join(", ") : "Not specified"}
-          </Box>
+            <div className="mt-12">
+              <div className="mb-6 flex items-end justify-between">
+                <h2 className="display text-2xl">Version history</h2>
+                <span className="tag">Append-only</span>
+              </div>
+              <ol className="relative space-y-4 border-l border-white/10 pl-6">
+                {thesis.versions
+                  .slice()
+                  .sort((a, b) => b.version_number - a.version_number)
+                  .map((version) => (
+                    <li key={version.id} className="card p-5">
+                      <div className="flex items-center justify-between">
+                        <span className="mono text-[11px] text-white/35">
+                          v{version.version_number}
+                        </span>
+                        <span className="mono text-[10px] text-white/25">
+                          {version.created_at
+                            ? new Date(version.created_at).toLocaleString()
+                            : ""}
+                        </span>
+                      </div>
+                      <p className="mt-3 text-sm leading-relaxed text-white/70">
+                        {version.content}
+                      </p>
+                      {version.invalidation_reason && (
+                        <p className="mt-2 text-xs text-white/35">
+                          Invalidated: {version.invalidation_reason}
+                        </p>
+                      )}
+                    </li>
+                  ))}
+              </ol>
+            </div>
 
-          <Box component="div" sx={{ mb: 3 }}>
-            <strong>Assumptions:</strong> {state.thesis.assumptions.length > 0 ? state.thesis.assumptions.join(", ") : "Not specified"}
-          </Box>
-
-          <Box component="div">
-            <strong>Change Reason:</strong> {state.thesis.change_reason || "No changes recorded"}
-          </Box>
-        </CardContent>
-      </Card>
-
-      {state.versions.length > 0 && (
-        <AlertDivider />
-        <Card sx={{ width: "100%", mt: 3 }}>
-          <CardHeader>
-            <h3>Version History ({state.versions.length} versions)</h3>
-          </CardHeader>
-          <CardContent>
-            {state.versions.map((version, i) => (
-              <Box key={i} sx={{ pb: 2, borderBottom: "1pxsolid #eee" }}>
-                <Box component="div" sx={{ display: "flex", alignItems: "center", mb: 1 }}>
-                  <MChip label={`v${version.version_number}`} sx={{ mr: 1 }} />
-                  <Box>
-                    <strong>{new Date(version.created_at).toLocaleDateString()}</strong>
-                    {version.invalidation_reason && (
-                      <Chip
-                        label={version.invalidation_reason}
-                        sx={{ color: "error" }}
-                        sx={{ ml: 1 }}
-                      />
-                    )}
-                  </Box>
-                </Box>
-                <Box>
-                  <strong>Assumptions:</strong> {version.assumptions.length > 0 ? version.assumptions.join(", ") : "None"}
-                </Box>
-                <Box>
-                  <strong>Catalysts:</strong> {version.catalysts.length > 0 ? version.catalysts.join(", ") : "None"}
-                </Box>
-              </Box>
-            ))}
-          </CardContent>
-        </Card>
-      )}
-    </Container>
+            <form onSubmit={addVersion} className="mt-12 max-w-2xl space-y-3">
+              <h2 className="display text-2xl">New version</h2>
+              <textarea
+                className="field !rounded-xl"
+                rows={4}
+                placeholder="Updated thesis content…"
+                value={content}
+                onChange={(event) => setContent(event.target.value)}
+              />
+              <input
+                className="field"
+                placeholder="Change reason (optional)"
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+              />
+              <button
+                className="btn btn-solid"
+                type="submit"
+                disabled={saving || !content.trim()}
+              >
+                {saving ? "Saving…" : "Append version"}
+              </button>
+            </form>
+          </>
+        )}
+      </main>
+    </>
   )
 }
