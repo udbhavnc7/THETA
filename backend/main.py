@@ -18,7 +18,9 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from config import settings
 from companies.router import router as companies_router
+from monitoring.router import router as monitoring_router
 from research.router import router as research_router
+from theses.router import router as theses_router
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -114,6 +116,8 @@ async def ping() -> dict:
 # Routers are included here as they are implemented.  The prefix on each
 # sub-router is relative to /api/v1 (e.g. /companies/search).
 api_router.include_router(companies_router)
+api_router.include_router(monitoring_router)
 api_router.include_router(research_router)
+api_router.include_router(theses_router)
 
 app.include_router(api_router)

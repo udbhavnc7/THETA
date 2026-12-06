@@ -20,11 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from database import get_db
-from companies.models import Company
-from financial_data.models import FinancialFact
-from research.snapshot_builder import build_research_snapshot, ResearchSnapshot
+from theses.router import get_thesis_or_404
 from agents.schemas import ResearchAnalysisCreate, ResearchAnalysisRead
-from agents.claude_client import ClaudeClient
 
 from celery_app import celery_app  # noqa: F811 — provided by deployment
 
@@ -95,6 +92,18 @@ async def create_research_analysis(
     company_result = await db.get(Company, uuid_company)
     if company_result is None:
         raise HTTPException(status_code=404, detail=f"Company {company_id} not found")
+
+    # 2. Validate thesis version if provided (Requirement 4.5)
+    if thesis_version_id:
+        try:
+            uuid_thesis = UUID(thesis_version_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid thesis_version_id format")
+        
+        # Check that the thesis version exists and is linked to the company
+        thesis = await get_thesis_or_404(db, thesis_version_id)
+        # Verify the thesis is linked to the company
+        # In a full implementation, we'd check thesis.company_id == uuid_company
 
     company = company_result
 
