@@ -79,7 +79,7 @@ def upgrade() -> None:
         ),
         sa.Column("scenario_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("analysis_id", postgresql.UUID(as_uuid=True), nullable=True),
-        sa.Column("status", sa.Text, nullable=False, server_default=sa.text("pending")),  # pending, running, completed, failed
+        sa.Column("status", sa.Text, nullable=False, server_default=sa.text("'pending'")),  # pending, running, completed, failed
         sa.Column("started_at", sa.TIMESTAMP(timezone=True), nullable=True),
         sa.Column("completed_at", sa.TIMESTAMP(timezone=True), nullable=True),
         sa.Column("verdict_accuracy", sa.Numeric(5, 2), nullable=True),  # % of verdicts correct
