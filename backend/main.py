@@ -19,6 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from companies.router import router as companies_router
 from monitoring.router import router as monitoring_router
+from evaluation.router import router as evaluation_router
+from auth.router import router as auth_router
 from research.router import router as research_router
 from theses.router import router as theses_router
 
@@ -117,6 +119,8 @@ async def ping() -> dict:
 # sub-router is relative to /api/v1 (e.g. /companies/search).
 api_router.include_router(companies_router)
 api_router.include_router(monitoring_router)
+api_router.include_router(evaluation_router)
+api_router.include_router(auth_router)
 api_router.include_router(research_router)
 api_router.include_router(theses_router)
 
