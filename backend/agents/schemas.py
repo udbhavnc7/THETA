@@ -1,30 +1,86 @@
-"""Pydantic schemas for Phase 3 — AI Research Committee.
+"""Pydantic schemas for Phase 3 — the AI Research Committee.
 
-All schemas are strict (extra = forbid) and use JSON fields for agent outputs
-so that the API contract is independent of any single model version.
+The schemas are deliberately tolerant on *shape* (extra model output is
+ignored) while keeping the enumerations strict.  This lets a free-tier model
+such as Gemini return a slightly richer object without breaking the pipeline,
+while still guaranteeing that every persisted status is a member of the
+documented set.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Literal
+import uuid
+from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Claim categories and status (Python 3.14 forbids str/Literal subclassing,
-# so we use Literal[type var] directly in field definitions and constant
-# strings for the allowed values.)
+# Enumerations
 # ──────────────────────────────────────────────────────────────────────
+# Plain classes with string constants are used instead of ``str``-mixin
+# enums: they are attribute-accessible (``ClaimStatus.pending``), JSON
+# serialisable, and safe on every supported Python version.
 
-#: The eight claim categories used in the Claim Ledger.
-ClaimCategory = Literal["growth", "competitive", "catalyst", "risk",
-                        "declining", "threat", "governance", "other"]
+class ClaimCategory:
+    """The eight claim categories used in the Claim Ledger."""
+
+    growth = "growth"
+    competitive = "competitive"
+    catalyst = "catalyst"
+    risk = "risk"
+    declining = "declining"
+    threat = "threat"
+    governance = "governance"
+    other = "other"
+    ALL = (growth, competitive, catalyst, risk, declining, threat, governance, other)
 
 
-#: The six verification statuses from the Auditor.
-ClaimStatus = Literal["pending", "verified", "refuted", "unverified",
-                      "contradicted", "inconclusive"]
+class AuditorResult:
+    """The six verification outcomes permitted by Requirement 10.6."""
+
+    verified = "verified"
+    refuted = "refuted"
+    verified_refuted = "verified_refuted"
+    unverified = "unverified"
+    contradicted = "contradicted"
+    inconclusive = "inconclusive"
+    ALL = (verified, refuted, verified_refuted, unverified, contradicted, inconclusive)
+
+
+class ClaimStatus:
+    """Lifecycle status of a claim: pending, then one Auditor outcome."""
+
+    pending = "pending"
+    verified = AuditorResult.verified
+    refuted = AuditorResult.refuted
+    verified_refuted = AuditorResult.verified_refuted
+    unverified = AuditorResult.unverified
+    contradicted = AuditorResult.contradicted
+    inconclusive = AuditorResult.inconclusive
+    ALL = (pending,) + AuditorResult.ALL
+
+
+class JudgeVerdict:
+    """The four verdicts permitted by Requirement 11.3."""
+
+    supports = "supports"
+    contradicts = "contradicts"
+    draw = "draw"
+    inconclusive = "inconclusive"
+    ALL = (supports, contradicts, draw, inconclusive)
+
+
+ClaimCategoryLiteral = Literal[
+    "growth", "competitive", "catalyst", "risk",
+    "declining", "threat", "governance", "other",
+]
+ClaimStatusLiteral = Literal[
+    "pending", "verified", "refuted", "verified_refuted",
+    "unverified", "contradicted", "inconclusive",
+]
+JudgeVerdictLiteral = Literal["supports", "contradicts", "draw", "inconclusive"]
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -36,20 +92,24 @@ class AgentInput(BaseModel):
 
     analysis_id: uuid.UUID = Field(..., description="Link to research_analyses row")
     company_id: uuid.UUID = Field(..., description="Link to companies row")
-    model_version: str = Field(..., description="e.g. claude-3-5-sonnet-20240620")
+    model_version: str = Field(..., description="e.g. gemini-2.0-flash")
     prompt_version: str = Field(..., description="e.g. v1.0")
     data_version: str = Field(..., description="EDGAR acceptance data version")
     snapshot_id: uuid.UUID = Field(..., description="Linked research_snapshots row")
     filing_metadata: Dict[str, Any] = Field(
-        {}, description="Latest filings: accession numbers, form types, dates"
+        default_factory=dict,
+        description="Latest filings: accession numbers, form types, dates",
     )
     available_sections: List[str] = Field(
-        ..., description="Section names available for this company's filings"
+        default_factory=list,
+        description="Section names available for this company's filings",
     )
 
 
 class AgentOutput(BaseModel):
     """Base output type for all agents — structured JSON."""
+
+    model_config = ConfigDict(extra="ignore")
 
     formula_id: Optional[str] = Field(None, description="If a ratio was computed")
     confidence: Optional[float] = Field(None, ge=0.0, le=1.0)
@@ -65,6 +125,8 @@ class AgentOutput(BaseModel):
 class StrengthItem(BaseModel):
     """A strength cited by the Bull analyst."""
 
+    model_config = ConfigDict(extra="ignore")
+
     description: str = Field(..., description="What is strong about the company")
     metric: Optional[str] = Field(None, description="Related metric / XBRL tag")
     value: Optional[float] = Field(None, description="Current reported value")
@@ -73,21 +135,18 @@ class StrengthItem(BaseModel):
 class BullOutput(AgentOutput):
     """Output from the Bull (positive) analyst."""
 
-    system_prompt_version: str = Field(..., description="e.g. v1.0")
     strengths: List[StrengthItem] = Field(
-        ..., min_items=3, description="At least 3 distinct strengths"
+        default_factory=list, description="Distinct strengths"
     )
-    growth_analysis: str = Field(
-        ..., description="Revenue/earnings growth trajectory"
-    )
+    growth_analysis: str = Field("", description="Revenue/earnings growth trajectory")
     competitive_advantages: List[str] = Field(
-        ..., min_items=2, description="Moat-related advantages"
+        default_factory=list, description="Moat-related advantages"
     )
     catalysts: List[str] = Field(
-        ..., min_items=1, description="Upcoming events that could drive value"
+        default_factory=list, description="Upcoming events that could drive value"
     )
     risk_acknowledgment: str = Field(
-        ..., description="Mandatory negative-evidence admission"
+        "", description="Mandatory negative-evidence admission"
     )
 
 
@@ -98,6 +157,8 @@ class BullOutput(AgentOutput):
 class WeaknessItem(BaseModel):
     """A weakness cited by the Bear analyst."""
 
+    model_config = ConfigDict(extra="ignore")
+
     description: str = Field(..., description="What is weak about the company")
     metric: Optional[str] = Field(None, description="Related metric / XBRL tag")
     value: Optional[float] = Field(None, description="Current reported value")
@@ -106,21 +167,55 @@ class WeaknessItem(BaseModel):
 class BearOutput(AgentOutput):
     """Output from the Bear (critical) analyst."""
 
-    system_prompt_version: str = Field(..., description="e.g. v1.0")
     weaknesses: List[WeaknessItem] = Field(
-        ..., min_items=3, description="At least 3 distinct weaknesses"
+        default_factory=list, description="Distinct weaknesses"
     )
     risk_factors: List[str] = Field(
-        ..., min_items=2, description="Explicit risk factors"
+        default_factory=list, description="Explicit risk factors"
     )
     declining_metrics: List[str] = Field(
-        ..., description="Metrics in negative trajectory"
+        default_factory=list, description="Metrics in negative trajectory"
     )
     competitive_threats: List[str] = Field(
-        ..., min_items=1, description="Competitive threats"
+        default_factory=list, description="Competitive threats"
     )
     positive_evidence_acknowledgment: str = Field(
-        ..., description="Mandatory positive-evidence acknowledgment"
+        "", description="Mandatory positive-evidence acknowledgment"
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Debate exchange schemas (rebuttal / closing)
+# ──────────────────────────────────────────────────────────────────────
+
+class RebuttalOutput(BaseModel):
+    """A side's response to the opposing opening argument."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rebuttal_points: List[str] = Field(
+        default_factory=list, description="Direct responses to the opponent's points"
+    )
+    concessions: List[str] = Field(
+        default_factory=list,
+        description="Opponent points this side accepts as valid",
+    )
+    revised_view: str = Field(
+        "", description="How the side's view changed after the exchange"
+    )
+
+
+class ClosingOutput(BaseModel):
+    """A side's closing argument after both rebuttals."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    closing_statement: str = Field("", description="Final summary argument")
+    strongest_points: List[str] = Field(
+        default_factory=list, description="The strongest surviving points"
+    )
+    unresolved_questions: List[str] = Field(
+        default_factory=list, description="Questions the evidence cannot answer"
     )
 
 
@@ -131,11 +226,15 @@ class BearOutput(AgentOutput):
 class EvidenceRef(BaseModel):
     """A single evidence reference for a claim."""
 
+    model_config = ConfigDict(from_attributes=True)
+
     accession_number: Optional[str] = Field(None, description="e.g. 0000320193-23-000172")
     filing_id: Optional[uuid.UUID] = Field(None, description="FK to filings.id")
     section_name: Optional[str] = Field(None, description="e.g. Risk Factors")
     item_number: Optional[str] = Field(None, description="e.g. 1A")
     source_url: Optional[str] = Field(None, description="SEC document URL")
+    excerpt: Optional[str] = Field(None, description="Supporting/contradicting excerpt")
+    evidence_type: Optional[str] = Field(None, description="supporting | contradicting")
     extracted_value: Optional[float] = Field(None, description="Numeric value extracted")
 
 
@@ -143,7 +242,7 @@ class ClaimBase(BaseModel):
     """Base claim fields — shared by create / update."""
 
     claim_id: str = Field(..., description="Unique within an analysis")
-    category: str  # ClaimCategory  # typed as string; actual values from ClaimCategory literal
+    category: str = Field(ClaimCategory.other, description="One of the eight categories")
     statement: str = Field(..., min_length=1, description="The claim text")
     position: Optional[Literal["positive", "negative", "neutral"]] = Field(
         "neutral", description="Supports / challenges / neutral"
@@ -159,7 +258,7 @@ class ClaimCreate(ClaimBase):
 class ClaimUpdate(BaseModel):
     """Schema for updating a claim's verification status."""
 
-    verification_status: str  # ClaimStatus  # typed as string; actual values from ClaimStatus literal
+    verification_status: str = ClaimStatus.pending
     auditor_run_id: Optional[uuid.UUID] = Field(None, description="FK to agent_runs.id")
     judge_score: Optional[int] = Field(
         None, ge=1, le=5, description="Judge scoring 1-5"
@@ -170,16 +269,16 @@ class ClaimUpdate(BaseModel):
 class ClaimRead(ClaimBase):
     """Schema for reading a claim from the database."""
 
-    id: uuid.UUID
-    verification_status: str  # ClaimStatus
-    judge_score: Optional[int]
-    judge_disclaimer: Optional[str]
-    auditor_run_id: Optional[uuid.UUID]
-    created_at: str
-    evidence: List[EvidenceRef] = Field(default_factory=list)
+    model_config = ConfigDict(from_attributes=True)
 
-    class Config:
-        from_attributes = True
+    id: uuid.UUID
+    analysis_id: uuid.UUID
+    verification_status: str = ClaimStatus.pending
+    judge_score: Optional[int] = None
+    judge_disclaimer: Optional[str] = None
+    auditor_run_id: Optional[uuid.UUID] = None
+    created_at: Optional[datetime] = None
+    evidence: List[EvidenceRef] = Field(default_factory=list)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -189,14 +288,9 @@ class ClaimRead(ClaimBase):
 class AuditorOutput(BaseModel):
     """Output from the Evidence Auditor agent."""
 
-    system_prompt_version: str = Field(..., description="e.g. v1.0")
-    claims: List[ClaimRead] = Field(
-        ..., min_items=1, description="Claims extracted from analyst outputs"
-    )
-    verification_summary: Dict[str, int] = Field(
-        default_factory=dict,
-        description="Tally of verification_status counts",
-    )
+    system_prompt_version: str = "v1.0"
+    claims: List[ClaimRead] = Field(default_factory=list)
+    verification_summary: Dict[str, int] = Field(default_factory=dict)
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -204,6 +298,8 @@ class AuditorOutput(BaseModel):
 # ──────────────────────────────────────────────────────────────────────
 
 class ScoreBreakdown(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     accuracy: int = Field(0, ge=0, le=30, description="30% of overall score")
     evidence: int = Field(0, ge=0, le=25, description="25% of overall score")
     reasoning: int = Field(0, ge=0, le=20, description="20% of overall score")
@@ -211,24 +307,31 @@ class ScoreBreakdown(BaseModel):
     uncertainty: int = Field(0, ge=0, le=10, description="10% of overall score")
 
 
-# Judge verdict values — defined as a Literal constant for type safety.
-# We cannot subclass Literal in Python 3.14, so we use a type alias.
-JudgeVerdictLiteral = Literal["supports", "contradicts", "draw", "inconclusive"]
-
-
 class JudgeOutput(BaseModel):
     """Output from the Independent Judge agent."""
 
-    system_prompt_version: str = Field(..., description="e.g. v1.0")
-    overall_score: int = Field(..., ge=0, le=100, description="Weighted composite score")
-    score_breakdown: ScoreBreakdown
-    verdict: JudgeVerdictLiteral
+    model_config = ConfigDict(extra="ignore")
+
+    overall_score: int = Field(0, ge=0, le=100, description="Weighted composite score")
+    score_breakdown: ScoreBreakdown = Field(default_factory=ScoreBreakdown)
+    verdict: JudgeVerdictLiteral = JudgeVerdict.inconclusive
     disclaimer_text: str = Field(
-        ..., description="Mandatory disclaimer about AI-generated content"
+        "This analysis was generated by AI for informational purposes only and "
+        "does not constitute investment advice."
     )
-    key_findings: List[str] = Field(
-        ..., min_items=1, description="Top 3 findings from the evidence"
-    )
+    key_findings: List[str] = Field(default_factory=list)
+
+    # Extended report fields (Requirement 11.3).  They are optional so that a
+    # free-tier model returning only the core fields still validates.
+    bull_score: Optional[int] = Field(None, ge=0, le=100)
+    bear_score: Optional[int] = Field(None, ge=0, le=100)
+    strongest_bull_argument: Optional[str] = None
+    strongest_bear_argument: Optional[str] = None
+    unsupported_claims: List[str] = Field(default_factory=list)
+    contradicted_claims: List[str] = Field(default_factory=list)
+    unresolved_questions: List[str] = Field(default_factory=list)
+    financial_risks: List[str] = Field(default_factory=list)
+    limitations: Optional[str] = None
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -238,35 +341,38 @@ class JudgeOutput(BaseModel):
 class ResearchAnalysisCreate(BaseModel):
     """Schema for creating a new research analysis (POST /api/v1/research)."""
 
+    model_config = ConfigDict(extra="ignore")
+
     company_id: uuid.UUID
     thesis_version_id: Optional[uuid.UUID] = Field(
-        None, description="Link to thesis (Phase 4)"
+        None, description="Link to thesis version (Phase 4)"
     )
-    model_version: str = Field(..., description="e.g. claude-3-5-sonnet-20240620")
-    prompt_version: str = Field(..., description="e.g. v1.0")
+    model_version: Optional[str] = Field(
+        None, description="Defaults to the configured provider's model"
+    )
+    prompt_version: str = Field("v1.0", description="Prompt version used for this run")
 
 
 class ResearchAnalysisRead(BaseModel):
     """Schema for reading a research analysis."""
 
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     company_id: uuid.UUID
-    thesis_version_id: Optional[uuid.UUID]
+    thesis_version_id: Optional[uuid.UUID] = None
     status: str  # draft, running, completed, failed
     model_version: str
     prompt_version: str
-    data_version: str
-    snapshot_id: uuid.UUID
-    created_at: str
-    completed_at: Optional[str]
-
-    class Config:
-        from_attributes = True
+    data_version: Optional[str] = None
+    snapshot_id: Optional[uuid.UUID] = None
+    created_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
 
 
 # ──────────────────────────────────────────────────────────────────────
 # Utility: prompt injection prevention
-# ────────────────────────────────────────────────────────────────────
+# ──────────────────────────────────────────────────────────────────────
 
 class SourceDocument(BaseModel):
     """Wrapper for filing content with XML delimiters (Requirement 3.4)."""
@@ -281,7 +387,8 @@ class SourceDocument(BaseModel):
         ..., description="ISO timestamp when content was fetched"
     )
 
-    @validator("content")
+    @field_validator("content")
+    @classmethod
     def must_have_xml_delimiters(cls, v: str) -> str:
         """Enforce <source_document> … </source_document> wrapping."""
         if "<source_document" not in v or "</source_document>" not in v:

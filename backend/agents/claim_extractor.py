@@ -1,80 +1,294 @@
-"""Claim extraction and Claim Ledger writer (Phase 3, Task 3.8).
+"""Claim Ledger writer for the AI Research Committee (Phase 3, Task 3.8).
 
-Responsibility
---------------
-Parse the Bull and Bear analyst outputs, classify each claim into one of the
-eight categories, persist to the `claims` table with status `pending`, and
-enforce append-only (no updates to existing rows).
+Parses the Bull/Bear opening arguments, the debate rebuttals, and the closing
+statements into structured claims, classifies each into one of the eight
+categories, and appends it to the ``claims`` table with status ``pending``.
+
+The extraction is deterministic: it never asks a second model to rewrite the
+analysts' words, which keeps the Claim Ledger auditable and prevents an
+extractor step from inventing facts.  Writes are append-only — existing rows are
+never updated or deleted (Requirement 9.4).
 
 Requirement references
---------------------
-- 9.1  Claim extraction from analyst outputs
-- 9.2  Eight claim categories with structured metadata
-- 9.3  Append-only writes to the claims table (never UPDATE existing rows)
-- 9.4  Verification status enforcement (pending → verified/refuted/etc via Auditor)
+----------------------
+- 9.1  claim extraction from analyst output
+- 9.2  eight claim categories
+- 9.3  new claims start as ``pending``
+- 9.4  append-only Claim Ledger
 """
 
 from __future__ import annotations
 
-import re
-from typing import Any, Dict, List, Optional
+import logging
+import uuid
+from typing import Any, Dict, Iterable, List, Optional
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, insert
 
-from agents.schemas import (
-    ClaimCategory,
-    ClaimStatus,
-    ClaimBase,
-    ClaimCreate,
-    ClaimRead,
-    EvidenceRef,
-    SourceDocument,
+from agents.schemas import ClaimCategory, ClaimStatus
+from research.models import Claim
+
+logger = logging.getLogger(__name__)
+
+_MAX_STATEMENT_CHARS = 2_000
+
+# Category keyword rules.  Earlier rules win, so the most specific categories
+# come first (a "competitive threat" is a threat, not a generic risk).
+_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        ClaimCategory.declining,
+        ("declin", "decreas", "fell", "falling", "contraction", "deteriorat",
+         "margin compression", "loss widened", "slowdown"),
+    ),
+    (
+        ClaimCategory.threat,
+        ("competitive threat", "competitor", "competition", "market share loss",
+         "disrupt", "new entrant", "price war"),
+    ),
+    (
+        ClaimCategory.governance,
+        ("governance", "board", "compliance", "ethic", "audit committee",
+         "executive compensation", "insider", "regulatory sanction"),
+    ),
+    (
+        ClaimCategory.catalyst,
+        ("catalyst", "upcoming", "product launch", "regulatory approval",
+         "earnings date", "acquisition", "divestiture", "guidance raise"),
+    ),
+    (
+        ClaimCategory.growth,
+        ("growth", "grew", "increase", "expanding", "expansion", "record revenue",
+         "accelerat", "outperform"),
+    ),
+    (
+        ClaimCategory.competitive,
+        ("competitive advantage", "moat", "brand", "market position",
+         "pricing power", "switching cost", "network effect", "scale advantage"),
+    ),
+    (
+        ClaimCategory.risk,
+        ("risk", "downside", "uncertain", "headwind", "exposure", "litigation",
+         "leverage", "impairment", "volatil", "macro"),
+    ),
 )
-from agents.schemas import ClaimRead as ClaimReadSchema
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Category inference from analyst output
-# ──────────────────────────────────────────────────────────────────────
-
-
-def _classify_category(
-    statement: str,
-    strengths: Optional[List[Dict]] = None,
-    weaknesses: Optional[List[Dict]] = None,
-    risk_factors: Optional[List[str]] = None,
-    category_hints: Optional[List[ClaimCategory]] = None,
-) -> ClaimCategory:
-    """Heuristically classify a claim into one of the eight ClaimCategory values.
-
-    This is a best-effort helper; the Auditor will later verify each claim
-    independently.  The actual classification in the DB uses the explicit
-    category field from the analyst output.
-    """
-    text = statement.lower()
-
-    # Map keywords to categories
-    if any(kw in text for kw in ["growth", "revenue increase", "earnings growth", "expansion"]):
-        return ClaimCategory.growth
-    if any(kw in text for kw in ["competitive advantage", "moat", "market position", "competitive landscape"]):
-        return ClaimCategory.competitive
-    if any(kw in text for kw in ["catalyst", "earnings date", "product launch", "regulatory approval"]):
-        return ClaimCategory.catalyst
-    if any(kw in text for kw in ["risk", "risk factor", "downside", "threat"]):
-        return ClaimCategory.risk
-    if any(kw in text for kw in ["declining", "decrease", "decline", "decrease", "fall"]):
-        return ClaimCategory.declining
-    if any(kw in text for kw in ["threat", "competitor", "competitive threat"]):
-        return ClaimCategory.threat
-    if any(kw in text for kw in ["governance", "board", "compliance", "ethics", "audit"]):
-        return ClaimCategory.governance
+def classify_claim(statement: str) -> str:
+    """Return exactly one of the eight ``ClaimCategory`` values."""
+    text = (statement or "").lower()
+    for category, keywords in _CATEGORY_RULES:
+        if any(keyword in text for keyword in keywords):
+            return category
     return ClaimCategory.other
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Claim extraction from analyst outputs
-# ──────────────────────────────────────────────────────────────────────
+def _clean_statement(value: Any) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:_MAX_STATEMENT_CHARS]
+
+
+def _claim_seed(
+    *,
+    claim_id: str,
+    statement: Any,
+    position: str,
+    source: str,
+    category: Optional[str] = None,
+    metric: Any = None,
+    value: Any = None,
+) -> Optional[Dict[str, Any]]:
+    cleaned = _clean_statement(statement)
+    if not cleaned:
+        return None
+    return {
+        "claim_id": claim_id,
+        "category": category or classify_claim(cleaned),
+        "statement": cleaned,
+        "position": position,
+        "support_evidence_json": {
+            "source": source,
+            "metric": metric,
+            "value": value,
+        },
+    }
+
+
+def _iterate_items(value: Any) -> Iterable[Any]:
+    if isinstance(value, list):
+        return value
+    return []
+
+
+def _collect_claim_seeds(
+    bull_output: Dict[str, Any],
+    bear_output: Dict[str, Any],
+    debate_statements: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    seeds: List[Dict[str, Any]] = []
+
+    # ── Bull opening ────────────────────────────────────────────────────
+    for index, strength in enumerate(_iterate_items(bull_output.get("strengths"))):
+        if isinstance(strength, dict):
+            seed = _claim_seed(
+                claim_id=f"c_bull_strength_{index:03d}",
+                statement=strength.get("description"),
+                position="positive",
+                source="bull_opening",
+                metric=strength.get("metric"),
+                value=strength.get("value"),
+            )
+        else:
+            seed = _claim_seed(
+                claim_id=f"c_bull_strength_{index:03d}",
+                statement=strength,
+                position="positive",
+                source="bull_opening",
+            )
+        if seed:
+            seeds.append(seed)
+
+    for index, item in enumerate(_iterate_items(bull_output.get("competitive_advantages"))):
+        seed = _claim_seed(
+            claim_id=f"c_bull_advantage_{index:03d}",
+            statement=item,
+            position="positive",
+            source="bull_opening",
+            category=ClaimCategory.competitive,
+        )
+        if seed:
+            seeds.append(seed)
+
+    for index, item in enumerate(_iterate_items(bull_output.get("catalysts"))):
+        seed = _claim_seed(
+            claim_id=f"c_bull_catalyst_{index:03d}",
+            statement=item,
+            position="positive",
+            source="bull_opening",
+            category=ClaimCategory.catalyst,
+        )
+        if seed:
+            seeds.append(seed)
+
+    growth = bull_output.get("growth_analysis")
+    if growth:
+        seed = _claim_seed(
+            claim_id="c_bull_growth_000",
+            statement=growth,
+            position="positive",
+            source="bull_opening",
+            category=ClaimCategory.growth,
+        )
+        if seed:
+            seeds.append(seed)
+
+    risk_ack = bull_output.get("risk_acknowledgment")
+    if risk_ack:
+        seed = _claim_seed(
+            claim_id="c_bull_risk_ack_000",
+            statement=risk_ack,
+            position="negative",
+            source="bull_opening",
+            category=ClaimCategory.risk,
+        )
+        if seed:
+            seeds.append(seed)
+
+    # ── Bear opening ────────────────────────────────────────────────────
+    for index, weakness in enumerate(_iterate_items(bear_output.get("weaknesses"))):
+        if isinstance(weakness, dict):
+            seed = _claim_seed(
+                claim_id=f"c_bear_weakness_{index:03d}",
+                statement=weakness.get("description"),
+                position="negative",
+                source="bear_opening",
+                metric=weakness.get("metric"),
+                value=weakness.get("value"),
+            )
+        else:
+            seed = _claim_seed(
+                claim_id=f"c_bear_weakness_{index:03d}",
+                statement=weakness,
+                position="negative",
+                source="bear_opening",
+            )
+        if seed:
+            seeds.append(seed)
+
+    for index, item in enumerate(_iterate_items(bear_output.get("risk_factors"))):
+        seed = _claim_seed(
+            claim_id=f"c_bear_risk_{index:03d}",
+            statement=item,
+            position="negative",
+            source="bear_opening",
+            category=ClaimCategory.risk,
+        )
+        if seed:
+            seeds.append(seed)
+
+    for index, item in enumerate(_iterate_items(bear_output.get("declining_metrics"))):
+        seed = _claim_seed(
+            claim_id=f"c_bear_declining_{index:03d}",
+            statement=item,
+            position="negative",
+            source="bear_opening",
+            category=ClaimCategory.declining,
+        )
+        if seed:
+            seeds.append(seed)
+
+    for index, item in enumerate(_iterate_items(bear_output.get("competitive_threats"))):
+        seed = _claim_seed(
+            claim_id=f"c_bear_threat_{index:03d}",
+            statement=item,
+            position="negative",
+            source="bear_opening",
+            category=ClaimCategory.threat,
+        )
+        if seed:
+            seeds.append(seed)
+
+    positive_ack = bear_output.get("positive_evidence_acknowledgment")
+    if positive_ack:
+        seed = _claim_seed(
+            claim_id="c_bear_positive_ack_000",
+            statement=positive_ack,
+            position="positive",
+            source="bear_opening",
+            category=ClaimCategory.other,
+        )
+        if seed:
+            seeds.append(seed)
+
+    # ── Rebuttals and closings ──────────────────────────────────────────
+    for entry in debate_statements or []:
+        if not isinstance(entry, dict):
+            continue
+        side = str(entry.get("side") or entry.get("agent_type") or "debate")
+        stage = str(entry.get("stage") or "debate")
+        position = str(entry.get("position") or "neutral")
+        statements = entry.get("statements") or []
+        for index, item in enumerate(_iterate_items(statements)):
+            seed = _claim_seed(
+                claim_id=f"c_{side}_{stage}_{index:03d}",
+                statement=item,
+                position=position,
+                source=f"{side}_{stage}",
+            )
+            if seed:
+                seeds.append(seed)
+
+    # Remove exact duplicates while preserving order.  Duplicate IDs are
+    # handled separately (first write wins).
+    seen_statements: set[str] = set()
+    unique: List[Dict[str, Any]] = []
+    for seed in seeds:
+        key = seed["statement"].lower()
+        if key in seen_statements:
+            continue
+        seen_statements.add(key)
+        unique.append(seed)
+    return unique
 
 
 async def extract_claims_from_analyst_outputs(
@@ -85,162 +299,74 @@ async def extract_claims_from_analyst_outputs(
     bear_output: Dict[str, Any],
     model_version: str,
     prompt_version: str,
-) -> List[ClaimReadSchema]:
-    """Extract claims from Bull and Bear analyst outputs and persist them.
+    debate_statements: Optional[List[Dict[str, Any]]] = None,
+) -> List[Claim]:
+    """Extract and persist the Claim Ledger for *analysis_id*.
 
-    Steps
-    -----
-    1. Parse strengths from bull_output -> claim objects with category "growth"
-       or "competitive" depending on content.
-    2. Parse weaknesses from bear_output -> claim objects with category "risk"
-       or "declining" or "threat".
-    3. For each claim, assign a unique claim_id, statement, position, category.
-    4. Insert all claims into the `claims` table with status "pending".
-    5. Return the list of ClaimReadSchema objects.
-
-    The writes are append-only: we INSERT new rows; we never UPDATE existing
-    claim rows (Requirement 9.3).
+    The caller owns the transaction; this function flushes but does not commit.
+    Re-running the extractor for the same analysis is idempotent because each
+    claim has a stable ``claim_id`` and existing rows are skipped (append-only).
     """
+    seeds = _collect_claim_seeds(bull_output, bear_output, debate_statements)
+    if not seeds:
+        logger.warning("No material claims extracted for analysis %s", analysis_id)
+        return []
 
-    from uuid import uuid4
+    existing_result = await db.execute(
+        select(Claim).where(Claim.analysis_id == analysis_id)
+    )
+    existing_by_claim_id = {
+        claim.claim_id: claim for claim in existing_result.scalars().all()
+    }
 
-    claims: List[Dict[str, Any]] = []
+    claims: List[Claim] = []
+    for seed in seeds:
+        existing = existing_by_claim_id.get(seed["claim_id"])
+        if existing is not None:
+            claims.append(existing)
+            continue
 
-    # ---- Extract from Bull (positive) analyst output ----
-    bull_strengths = bull_output.get("strengths", [])
-    for i, strength in enumerate(bull_strengths):
-        description = strength.get("description", "")
-        metric = strength.get("metric")
-        value = strength.get("value")
-
-        # Heuristic categorization
-        category = _classify_category(description, strengths=bull_strengths)
-
-        # Position is "positive" for bull strengths
-        claim_id = f"c_{analysis_id}_bull_{i:03d}"
-
-        claim_dict = {
-            "id": uuid4(),
-            "analysis_id": analysis_id,
-            "claim_id": claim_id,
-            "category": category,
-            "statement": description,
-            "position": "positive",
-            "support_evidence_json": json.dumps(
-                {"metric": metric, "value": value, "source": "bull_analyst"}
-            ),
-            "verification_status": ClaimStatus.pending,
-            "auditor_run_id": None,
-            "judge_score": None,
-            "judge_disclaimer": None,
-            "created_at": None,  # will be set by DB default
-        }
-        claims.append(claim_dict)
-
-    # ---- Extract from Bear (critical) analyst output ----
-    bear_weaknesses = bear_output.get("weaknesses", [])
-    for i, weakness in enumerate(bear_weaknesses):
-        description = weakness.get("description", "")
-        metric = weakness.get("metric")
-        value = weakness.get("value")
-
-        # Heuristic categorization
-        category = _classify_category(description, weaknesses=bear_weaknesses)
-
-        # Position is "negative" for bear weaknesses
-        claim_id = f"c_{analysis_id}_bear_{i:03d}"
-
-        claim_dict = {
-            "id": uuid4(),
-            "analysis_id": analysis_id,
-            "claim_id": claim_id,
-            "category": category,
-            "statement": description,
-            "position": "negative",
-            "support_evidence_json": json.dumps(
-                {"metric": metric, "value": value, "source": "bear_analyst"}
-            ),
-            "verification_status": ClaimStatus.pending,
-            "auditor_run_id": None,
-            "judge_score": None,
-            "judge_disclaimer": None,
-            "created_at": None,
-        }
-        claims.append(claim_dict)
-
-    # Also extract risk factors from bear output as separate claims
-    bear_risk_factors = bear_output.get("risk_factors", [])
-    for i, rf in enumerate(bear_risk_factors):
-        description = rf
-        category = _classify_category(description, risk_factors=bear_risk_factors)
-
-        claim_id = f"c_{analysis_id}_bear_risk_{i:03d}"
-
-        claim_dict = {
-            "id": uuid4(),
-            "analysis_id": analysis_id,
-            "claim_id": claim_id,
-            "category": category,
-            "statement": description,
-            "position": "negative",
-            "support_evidence_json": json.dumps(
-                {"source": "bear_analyst_risk_factor"}
-            ),
-            "verification_status": ClaimStatus.pending,
-            "auditor_run_id": None,
-            "judge_score": None,
-            "judge_disclaimer": None,
-            "created_at": None,
-        }
-        claims.append(claim_dict)
-
-    # ---- Persist claims to DB (append-only INSERT) ----
-    for claim in claims:
-        # Check if a claim with same claim_id already exists for this analysis
-        # (idempotency guard — if it does, skip to avoid duplicates)
-        result = await db.execute(
-            select(ClaimReadSchema).where(
-                and_(
-                    ClaimReadSchema.analysis_id == analysis_id,
-                    ClaimReadSchema.claim_id == claim["claim_id"],
-                )
-            )
+        claim = Claim(
+            id=uuid.uuid4(),
+            analysis_id=analysis_id,
+            claim_id=seed["claim_id"],
+            category=seed["category"],
+            statement=seed["statement"],
+            position=seed["position"],
+            support_evidence_json=seed["support_evidence_json"],
+            verification_status=ClaimStatus.pending,
         )
-        existing = result.scalar_one_or_none()
-        if existing is None:
-            # Insert new claim (append-only)
-            await db.execute(
-                insert("claims").values(
-                    id=claim["id"],
-                    analysis_id=analysis_id,
-                    claim_id=claim["claim_id"],
-                    category=claim["category"],
-                    statement=claim["statement"],
-                    position=claim["position"],
-                    support_evidence_json=claim["support_evidence_json"],
-                    verification_status=ClaimStatus.pending,
-                    auditor_run_id=None,
-                    judge_score=None,
-                    judge_disclaimer=None,
-                    created_at=None,  # DB will set now()
-                )
-            )
+        db.add(claim)
+        existing_by_claim_id[claim.claim_id] = claim
+        claims.append(claim)
 
-    # Refresh all claims from DB to return proper schema objects
-    result_claims: List[ClaimReadSchema] = []
-    for claim in claims:
-        # Re-read from DB
-        result = await db.execute(
-            select(ClaimReadSchema).where(
-                and_(
-                    ClaimReadSchema.analysis_id == analysis_id,
-                    ClaimReadSchema.claim_id == claim["claim_id"],
-                )
-            )
-        )
-        db_claim = result.scalar_one()
-        result_claims.append(db_claim)
+    await db.flush()
+    logger.info(
+        "Claim Ledger for analysis %s: %d extracted (%d already present)",
+        analysis_id,
+        len(claims),
+        len(claims) - len({seed["claim_id"] for seed in seeds} & set(existing_by_claim_id)),
+    )
+    return claims
 
-    await db.commit()
 
-    return result_claims
+def claim_to_dict(claim: Claim) -> Dict[str, Any]:
+    """Serialise a Claim ORM row for prompts and API responses."""
+    return {
+        "id": str(claim.id),
+        "claim_id": claim.claim_id,
+        "category": claim.category,
+        "statement": claim.statement,
+        "position": claim.position,
+        "verification_status": claim.verification_status,
+        "judge_score": claim.judge_score,
+        "judge_disclaimer": claim.judge_disclaimer,
+        "support_evidence": claim.support_evidence_json or {},
+    }
+
+
+__all__ = [
+    "classify_claim",
+    "extract_claims_from_analyst_outputs",
+    "claim_to_dict",
+]

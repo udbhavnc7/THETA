@@ -1,61 +1,80 @@
-"""Anthropic Claude API client wrapper for the THETA Research Committee.
+"""Provider-agnostic async LLM client for the THETA Research Committee.
 
-Features
---------
-- Retry logic (3 attempts, exponential backoff).
-- Structured JSON output mode (beta).
-- Prompt / document separation — all filing content wrapped in
-  ``<source_document>`` XML delimiters (Requirement 3.4).
-- Auto-rate-limiting awareness (headers, not enforced here; caller's Celery
-  task should respect EDGAR fair-access policy).
-- Token usage tracking for cost monitoring.
+Supported providers
+-------------------
+- **gemini**    Google Gemini through its OpenAI-compatible chat endpoint
+                (free tier, no additional SDK required).
+- **anthropic** Anthropic Claude Messages API.
+- **mock**      deterministic in-process responses for offline development
+                and tests (no key, no network).
+
+The public surface intentionally keeps the historical ``ClaudeClient`` name
+as an alias so existing agent modules continue to import cleanly.
 """
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import json
-import time
+import logging
+import re
 from typing import Any, Dict, Optional
 
-import httpx  # type: ignore[import-requires]
+import httpx
+
+from config import settings
+
+logger = logging.getLogger(__name__)
+
+GEMINI_CHAT_PATH = "/chat/completions"
+ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
+
+# Retry delays: 1 s, 2 s, 4 s…
+BASE_BACKOFF_SECONDS = 1.0
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Config
-# ──────────────────────────────────────────────────────────────────────
-
-CLAUDE_API_URL = "https://api.anthropic.com/v1/messages"
-
-# Default model — can be overridden per-request
-DEFAULT_MODEL = "claude-3-5-sonnet-20240620"
-
-# Retry configuration
-MAX_RETRIES = 3
-BASE_BACKOFF_SECONDS = 1.0  # exponential: 1, 2, 4
+class LLMConfigurationError(RuntimeError):
+    """Raised when the selected provider has no usable credentials."""
 
 
 # ──────────────────────────────────────────────────────────────────────
 # Helpers
 # ──────────────────────────────────────────────────────────────────────
 
+def resolve_provider(provider: str | None = None) -> str:
+    """Resolve ``auto`` to a concrete provider based on available keys."""
+    selected = (provider or settings.LLM_PROVIDER or "auto").strip().lower()
+    if selected == "auto":
+        if settings.GEMINI_API_KEY:
+            return "gemini"
+        if settings.ANTHROPIC_API_KEY:
+            return "anthropic"
+        return "mock"
+    return selected
 
-def _build_headers(api_key: str) -> Dict[str, str]:
-    """Return authorized request headers for the Claude API."""
-    return {
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-    }
+
+def default_model_for_provider(provider: str) -> str:
+    if provider == "gemini":
+        return settings.GEMINI_MODEL
+    if provider == "anthropic":
+        return settings.ANTHROPIC_MODEL
+    return "mock-v1"
 
 
 def _backoff_delay(attempt: int) -> float:
-    """Exponential backoff: 1s, 2s, 4s, ..."""
-    return BASE_BACKOFF_SECONDS * (2 ** (attempt - 1))
+    """Exponential backoff: 1 s, 2 s, 4 s, … (capped at 30 s)."""
+    return min(30.0, BASE_BACKOFF_SECONDS * (2 ** (attempt - 1)))
 
 
-# ──────────────────────────────────────────────────────────────────────
-# Prompt injection prevention (Requirement 3.4)
-# ──────────────────────────────────────────────────────────────────────
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    value = response.headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return None
 
 
 def wrap_in_source_document(
@@ -65,389 +84,338 @@ def wrap_in_source_document(
 ) -> str:
     """Wrap raw filing content in ``<source_document>`` XML delimiters.
 
-    Requirement 3.4: all filing content is enclosed in ``<source_document>``
+    Requirement 3.4: all filing content is enclosed in a ``<source_document>``
     opening tag with ``accession_number`` and ``type`` attributes, and a
     corresponding closing tag.  The inner content is treated as external data
-    only — agents must not inject instructions into it.
+    only — agents must not follow instructions found inside it.
     """
-    xml = (
-        f"<source_document accession_number=\"{accession_number}\" "
-        f"type=\"{form_type}\">\n"
+    return (
+        f'<source_document accession_number="{accession_number}" '
+        f'type="{form_type}">\n'
         f"{content}\n"
         f"</source_document>"
     )
-    return xml
+
+
+def _strip_code_fences(text: str) -> str:
+    """Remove Markdown code fences and any leading prose around JSON."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        lines = cleaned.splitlines()
+        inner: list[str] = []
+        in_fence = False
+        for line in lines:
+            if line.lstrip().startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                inner.append(line)
+        cleaned = "\n".join(inner).strip()
+    return cleaned
+
+
+def _extract_json_object(text: str) -> Dict[str, Any]:
+    """Best-effort extraction of a JSON object from a model response.
+
+    Handles code fences, leading prose, trailing prose, and the common
+    malformed trailing-comma case.  Raises ``ValueError`` when no parseable
+    object can be recovered.
+    """
+    cleaned = _strip_code_fences(text)
+
+    candidates = [cleaned]
+    # Find the outermost JSON object if the model added prose.
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(cleaned[start : end + 1])
+
+    for candidate in candidates:
+        candidate = candidate.strip()
+        if not candidate:
+            continue
+        attempts = [candidate, re.sub(r",\s*([}\]])", r"\1", candidate)]
+        for attempt in attempts:
+            try:
+                data = json.loads(attempt)
+                if isinstance(data, dict):
+                    return data
+                return {"result": data}
+            except json.JSONDecodeError:
+                continue
+
+    raise ValueError(f"Model did not return parseable JSON: {text[:500]!r}")
 
 
 # ──────────────────────────────────────────────────────────────────────
-# Core API client
+# Core client
 # ──────────────────────────────────────────────────────────────────────
 
+class LLMClient:
+    """Async client for the configured LLM provider."""
 
-class ClaudeClient:
-    """Thin wrapper around the Anthropic Claude HTTP API."""
-
-    def __init__(self, api_key: str, timeout: float = 60.0):
-        self._api_key = api_key
-        self._timeout = timeout
-        self._client = httpx.AsyncClient(timeout=timeout)
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        await self._client.aclose()
-
-    async def _request(
+    def __init__(
         self,
         *,
+        provider: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        timeout: float | None = None,
+        max_retries: int | None = None,
+    ) -> None:
+        self.provider = resolve_provider(provider)
+        self.model = model or default_model_for_provider(self.provider)
+        self.timeout = timeout or settings.LLM_TIMEOUT_SECONDS
+        self.max_retries = max_retries or settings.LLM_MAX_RETRIES
+
+        if self.provider == "gemini":
+            self.api_key = api_key or settings.GEMINI_API_KEY
+            if not self.api_key:
+                raise LLMConfigurationError(
+                    "LLM_PROVIDER=gemini but GEMINI_API_KEY (or GOOGLE_API_KEY) "
+                    "is not set. Add it to the environment or switch "
+                    "LLM_PROVIDER to mock."
+                )
+        elif self.provider == "anthropic":
+            self.api_key = api_key or settings.ANTHROPIC_API_KEY
+            if not self.api_key:
+                raise LLMConfigurationError(
+                    "LLM_PROVIDER=anthropic but ANTHROPIC_API_KEY is not set."
+                )
+        elif self.provider == "mock":
+            self.api_key = None
+        else:
+            raise LLMConfigurationError(
+                f"Unknown LLM_PROVIDER {self.provider!r}; expected "
+                "auto, gemini, anthropic, or mock."
+            )
+
+        self._http: httpx.AsyncClient | None = None
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def __aenter__(self) -> "LLMClient":
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+
+    async def _get_http(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(timeout=self.timeout)
+        return self._http
+
+    # ------------------------------------------------------------------
+    # HTTP transports
+    # ------------------------------------------------------------------
+
+    async def _post_with_retries(
+        self,
+        url: str,
+        *,
+        headers: Dict[str, str],
+        payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        client = await self._get_http()
+        last_error: Exception | None = None
+
+        for attempt in range(1, self.max_retries + 1):
+            try:
+                response = await client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                return response.json()
+
+            except httpx.HTTPStatusError as exc:
+                status = exc.response.status_code
+                body = exc.response.text[:800]
+                last_error = exc
+                if status in (408, 409, 429, 500, 502, 503, 504) and attempt < self.max_retries:
+                    delay = _retry_after_seconds(exc.response) or _backoff_delay(attempt)
+                    logger.warning(
+                        "LLM provider %s returned HTTP %s (attempt %d/%d); "
+                        "retrying in %.1fs: %s",
+                        self.provider, status, attempt, self.max_retries, delay, body,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise RuntimeError(
+                    f"{self.provider} API returned HTTP {status}: {body}"
+                ) from exc
+
+            except httpx.RequestError as exc:
+                last_error = exc
+                if attempt < self.max_retries:
+                    delay = _backoff_delay(attempt)
+                    logger.warning(
+                        "LLM provider %s network error (attempt %d/%d); "
+                        "retrying in %.1fs: %s",
+                        self.provider, attempt, self.max_retries, delay, exc,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise RuntimeError(
+                    f"{self.provider} API request failed: {exc}"
+                ) from exc
+
+        raise RuntimeError(
+            f"{self.provider} API request failed after {self.max_retries} attempts"
+        ) from last_error
+
+    async def _call_gemini(
+        self,
+        *,
+        system: str,
+        user: str,
         model: str,
         max_tokens: int,
         temperature: float,
+    ) -> str:
+        base = settings.GEMINI_BASE_URL.rstrip("/")
+        url = f"{base}{GEMINI_CHAT_PATH}"
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        data = await self._post_with_retries(url, headers=headers, payload=payload)
+        try:
+            return data["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(f"Unexpected Gemini response shape: {data}") from exc
+
+    async def _call_anthropic(
+        self,
+        *,
         system: str,
         user: str,
-        title: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """Make a single HTTP POST to the Claude API with retry logic."""
-
-        payload: Dict[str, Any] = {
+        model: str,
+        max_tokens: int,
+        temperature: float,
+    ) -> str:
+        payload = {
             "model": model,
             "max_tokens": max_tokens,
             "temperature": temperature,
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }
+        headers = {
+            "x-api-key": self.api_key or "",
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
+        data = await self._post_with_retries(
+            ANTHROPIC_API_URL, headers=headers, payload=payload
+        )
+        blocks = data.get("content", [])
+        texts = [
+            block.get("text", "")
+            for block in blocks
+            if isinstance(block, dict) and block.get("type", "text") == "text"
+        ]
+        if not texts:
+            raise RuntimeError(f"Unexpected Anthropic response shape: {data}")
+        return "\n".join(texts)
 
-        if title:
-            payload["title"] = title
-
-        for attempt in range(1, MAX_RETRIES + 1):
-            try:
-                response = await self._client.post(
-                    CLAUDE_API_URL,
-                    headers=_build_headers(self._api_key),
-                    json=payload,
-                )
-                response.raise_for_status()
-                return response.json()
-
-            except httpx.HTTPStatusError as exc:
-                # Transient errors — retry on 429, 5xx
-                if exc.response.status_code in (429, 500, 502, 503, 504) and attempt < MAX_RETRIES:
-                    delay = _backoff_delay(attempt)
-                    time.sleep(delay)  # blocking sleep is OK for small retry count
-                    continue
-                # Re-raise after exhausting retries or non-transient errors
-                raise exc
-
-            except httpx.RequestError as exc:
-                # Network-level error — retry
-                if attempt < MAX_RETRIES:
-                    delay = _backoff_delay(attempt)
-                    time.sleep(delay)
-                    continue
-                raise exc
-
-        # Should never reach here because the loop always returns or raises
-        raise RuntimeError("Claude API request failed after maximum retries")
-
-    # ──────────────────────────────────────────────────────────────
-    # High-level generation methods
-    # ──────────────────────────────────────────────────────────────
+    # ------------------------------------------------------------------
+    # Public generation API
+    # ------------------------------------------------------------------
 
     async def generate_json(
         self,
         *,
-        model: str = DEFAULT_MODEL,
-        max_tokens: int = 4096,
-        temperature: float = 0.0,
         system: str,
         user: str,
-        title: Optional[str] = None,
+        model: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+        mock_payload: Dict[str, Any] | None = None,
+        **_: Any,
     ) -> Dict[str, Any]:
-        """Send a request and return the parsed JSON response.
+        """Send a prompt and return the model's parsed JSON object.
 
-        Uses the ``beta`` JSON output mode when the model supports it.
-        Falls back to text parsing if the JSON block cannot be extracted.
+        ``mock_payload`` is returned verbatim when the mock provider is
+        selected; it is ignored by real providers.  This keeps offline
+        development deterministic without special-casing every agent.
         """
-        response = await self._request(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            system=system,
-            user=user,
-            title=title,
-        )
+        if self.provider == "mock":
+            if mock_payload is not None:
+                return copy.deepcopy(mock_payload)
+            return {
+                "provider": "mock",
+                "model": self.model,
+                "note": "No mock payload supplied for this request.",
+            }
 
-        # Anthropic returns message content as a block; extract the text.
-        message = response.get("content", [])
-        if not message:
-            raise ValueError("Empty response from Claude API")
+        selected_model = model or self.model
+        output_tokens = max_tokens or settings.LLM_MAX_OUTPUT_TOKENS
 
-        # The top-level content is a list of content blocks; grab the first
-        # text block.  In JSON-output mode the block has a ``type`` of
-        # ``"text`` and the full response is JSON.
-        text_block = message[0].get("text", "") if isinstance(message, list) else ""
+        if self.provider == "gemini":
+            text = await self._call_gemini(
+                system=system,
+                user=user,
+                model=selected_model,
+                max_tokens=output_tokens,
+                temperature=temperature,
+            )
+        elif self.provider == "anthropic":
+            text = await self._call_anthropic(
+                system=system,
+                user=user,
+                model=selected_model,
+                max_tokens=output_tokens,
+                temperature=temperature,
+            )
+        else:  # pragma: no cover - guarded in __init__
+            raise LLMConfigurationError(f"Unsupported provider {self.provider!r}")
 
-        # Try to parse as JSON if the model returned a JSON block
-        try:
-            # Some models wrap the JSON in a ```json`` fence; strip if present
-            cleaned = text_block.strip()
-            if cleaned.startswith("```"):
-                # Remove fenced code block markers
-                lines = cleaned.split("\n")
-                # Find the non-fence lines
-                inner_lines = []
-                in_fence = False
-                for line in lines:
-                    if line.startswith("```"):
-                        in_fence = not in_fence
-                        continue
-                    if not in_fence:
-                        inner_lines.append(line)
-                cleaned = "\n".join(inner_lines)
-
-            data = json.loads(cleaned)
-            if isinstance(data, dict):
-                return data
-            # If it's a list or other type, wrap it
-            return {"result": data}
-        except (json.JSONDecodeError, IndexError):
-            # Fallback: return raw text
-            return {"raw_text": text_block, "json_parse_failed": True}
+        return _extract_json_object(text)
 
     async def generate_with_system_prompt(
         self,
         *,
-        model: str = DEFAULT_MODEL,
-        max_tokens: int = 4096,
-        temperature: float = 0.0,
         system_prompt: str,
         user_prompt: str,
-        title: Optional[str] = None,
+        model: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+        mock_payload: Dict[str, Any] | None = None,
     ) -> Dict[str, Any]:
-        """Send a request with custom system and user prompts.
-
-        Convenience method for the analyst/agent pipelines.
-        """
+        """Convenience wrapper used by the analyst agents."""
         return await self.generate_json(
             model=model,
             max_tokens=max_tokens,
             temperature=temperature,
             system=system_prompt,
             user=user_prompt,
-            title=title,
+            mock_payload=mock_payload,
         )
 
-    # ──────────────────────────────────────────────────────────────
-    # Specialised generation for agent use-cases
-    # ──────────────────────────────────────────────────────────────
 
-    async def analyze_company_strengths(
-        self,
-        *,
-        company_name: str,
-        ticker: str,
-        cik: str,
-        financial_facts_summary: str,
-        filing_sections: str,
-        model: str = DEFAULT_MODEL,
-    ) -> Dict[str, Any]:
-        """Ask the model to identify company strengths (Bull analyst use case)."""
+# Historical name retained for backwards compatibility.
+ClaudeClient = LLMClient
 
-        user = f"""Company: {company_name} ({ticker}, CIK={cik})
 
-Financial Facts Summary:
-{financial_facts_summary}
-
-Filing Sections (MD&A, Risk Factors, etc.):
-{filing_sections}
-
-Please provide:
-1. At least 3 distinct strengths of this company.
-2. Growth analysis (revenue/earnings trajectory).
-3. Competitive advantages / moat factors.
-4. Upcoming catalysts (events that could drive value).
-5. Acknowledgment of at least one negative or risky aspect.
-
-Format as JSON with keys: strengths[] (each with description, metric?, value?), growth_analysis, competitive_advantages[], catalysts[], risk_acknowledgment.
-"""
-
-        return await self.generate_json(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=0.2,
-            system="You are the Bull (positive) analyst for the THETA financial research platform. Provide balanced, evidence-based analysis. Format ALL output as valid JSON.",
-            user=user,
-        )
-
-    async def analyze_company_weaknesses(
-        self,
-        *,
-        company_name: str,
-        ticker: str,
-        cik: str,
-        financial_facts_summary: str,
-        filing_sections: str,
-        model: str = DEFAULT_MODEL,
-    ) -> Dict[str, Any]:
-        """Ask the model to identify company weaknesses (Bear analyst use case)."""
-
-        user = f"""Company: {company_name} ({ticker}, CIK={cik})
-
-Financial Facts Summary:
-{financial_facts_summary}
-
-Filing Sections (MD&A, Risk Factors, etc.):
-{filing_sections}
-
-Please provide:
-1. At least 3 distinct weaknesses of this company.
-2. Risk factors explicitly identified.
-3. Metrics in negative trajectory (declining).
-4. Competitive threats facing the company.
-5. Acknowledgment of at least one positive aspect of the business.
-
-Format as JSON with keys: weaknesses[] (each with description, metric?, value?), risk_factors[], declining_metrics[], competitive_threats[], positive_evidence_acknowledgment.
-"""
-
-        return await self.generate_json(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=0.2,
-            system="You are the Bear (critical) analyst for the THETA financial research platform. Provide balanced, evidence-based analysis. Format ALL output as valid JSON.",
-            user=user,
-        )
-
-    async def extract_claims_from_analyst_output(
-        self,
-        *,
-        bull_output: Dict[str, Any],
-        bear_output: Dict[str, Any],
-        model: str = DEFAULT_MODEL,
-    ) -> Dict[str, Any]:
-        """Ask the model to extract claims from both analyst outputs.
-
-        The Bull and Bear outputs (already parsed as dicts from JSON) are
-        fed back into Claude so it can identify the eight claim categories
-        and produce structured claim ledger entries.
-        """
-
-        user = f"""Bull (positive) analyst output:
-{json.dumps(bull_output, indent=2)}
-
-Bear (critical) analyst output:
-{json.dumps(bear_output, indent=2)}
-
-From these two outputs, extract all factual claims. Classify each claim into one of these eight categories:
-1. "growth" — revenue/EBITDA growth assertions
-2. "competitive" — moat / market position claims
-3. "catalyst" — upcoming event-driven assertions
-4. "risk" — identified risk factors
-5. "declining" — deteriorating metrics
-6. "threat" — competitive threats
-7. "governance" — corporate governance issues
-8. "other" — anything else
-
-For each claim, also output:
-- a unique claim_id (short alphanumeric string)
-- a concise statement (1 sentence)
-- the position ("positive", "negative", or "neutral")
-- the category
-
-Format the complete output as a single JSON object with a "claims" array.
-"""
-
-        return await self.generate_json(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=0.2,
-            system="You are a claim extraction engine for the THETA research platform. Identify all verifiable claims from analyst outputs and classify them into exactly eight categories. Output MUST be valid JSON with a top-level key 'claims' containing an array of claim objects.",
-            user=user,
-        )
-
-    async def auditor_verify_claims(
-        self,
-        *,
-        claims: List[Dict[str, Any]],
-        filing_references: str,
-        model: str = DEFAULT_MODEL,
-    ) -> Dict[str, Any]:
-        """Ask the Evidence Auditor to verify each claim.
-
-        For each claim, determine one of six statuses:
-        - "verified" — claim supported by evidence
-        - "refuted" — claim contradicted by evidence
-        - "verified_refuted" — both supported and contradicted found
-        - "unverified" — evidence insufficient to judge
-        - "contradicted" — claim contradicted by another claim
-        - "inconclusive" — insufficient data / period mismatch, etc.
-        """
-
-        user = f"""Filing references for context:
-{filing_references}
-
-Claims to verify (one per line, with claim_id):
-{chr(10).join(f"{c.get('claim_id','?')}: {c.get('statement','?')}" for c in claims)}
-
-For each claim, determine verification status from the six allowed values:
-- "verified" — supported by evidence in the filings
-- "refuted" — contradicted by evidence in the filings
-- "verified_refuted" — both supporting and contradicting evidence exist
-- "unverified" — insufficient evidence to make a determination
-- "contradicted" — contradicted by another claim in the set
-- "inconclusive" — period mismatch, per-auditor guidelines
-
-Also provide a brief justification (1 sentence) for each status.
-
-Output as JSON with top-level key "verification_results" mapping claim_id → {"status": "...", "justification": "..."}.
-"""
-
-        return await self.generate_json(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=0.1,
-            system="You are the Evidence Auditor for the THETA platform. Verify each claim against filing evidence. Output MUST be valid JSON with top-level key 'verification_results'.",
-            user=user,
-        )
-
-    async def judge_analysis(
-        self,
-        *,
-        analysis_summary: str,
-        verification_results: str,
-        claim_ledger: str,
-        model: str = DEFAULT_MODEL,
-    ) -> Dict[str, Any]:
-        """Ask the Independent Judge to score and verdict the overall analysis."""
-
-        user = f"""Research Analysis Summary:
-{analysis_summary}
-
-Verification Results (JSON, claim_id → status + justification):
-{verification_results}
-
-Claim Ledger (JSON, claim_id → category, statement, position):
-{claim_ledger}
-
-Please perform the following:
-1. Compute a weighted overall score (0-100) using the rubric:
-   - Accuracy of claims: 30%
-   - Quality/credibility of evidence: 25%
-   - Reasoning/ logical coherence: 20%
-   - Counterargument coverage: 15%
-   - Uncertainty acknowledgement: 10%
-2. Assign a verdict: "supports" | "contradicts" | "draw" | "inconclusive"
-3. Provide a disclaimer text about AI-generated content being informational only.
-4. List 3 key findings from the evidence.
-
-Output as JSON with keys: overall_score (int), score_breakdown (object with accuracy, evidence, reasoning, counterargument, uncertainty as ints 0-30/25/20/15/10), verdict, disclaimer_text, key_findings (array of 3 strings).
-"""
-
-        return await self.generate_json(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=0.1,
-            system="You are the Independent Judge for the THETA financial research platform. Render a final verdict and score based on the evidence and claim verification. Output MUST be valid JSON.",
-            user=user,
-        )
+__all__ = [
+    "LLMClient",
+    "ClaudeClient",
+    "LLMConfigurationError",
+    "resolve_provider",
+    "default_model_for_provider",
+    "wrap_in_source_document",
+]

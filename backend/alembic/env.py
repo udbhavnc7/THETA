@@ -48,6 +48,20 @@ from companies.models import Company, Security  # noqa: F401
 from filings.models import Filing, FilingSection  # noqa: F401
 from financial_data.models import FinancialFact, FinancialCalculation  # noqa: F401
 
+# Phase 3/4 models — snapshots, analyses, agent runs, claims, theses.
+from research.models import (  # noqa: F401
+    AgentRun,
+    Claim,
+    DebateMessage,
+    EvidenceReference,
+    JudgeReport,
+    ModelVersion,
+    ResearchAnalysis,
+    ResearchSnapshot,
+    VerificationResult,
+)
+from theses.models import Thesis, ThesisAssumption, ThesisVersion  # noqa: F401
+
 # ---------------------------------------------------------------------------
 # Alembic Config object (gives access to alembic.ini values).
 # ---------------------------------------------------------------------------

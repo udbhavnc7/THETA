@@ -6,7 +6,11 @@ exclusively from environment variables or a .env file — never from source
 code — satisfying Requirement 17.6.
 """
 
-from pydantic import field_validator
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,7 +43,38 @@ class Settings(BaseSettings):
     REDIS_URL: str  # e.g. redis://localhost:6379/0
 
     # ── AI Provider ───────────────────────────────────────────────────────────
-    ANTHROPIC_API_KEY: str
+    # One of: auto | gemini | anthropic | mock
+    #   auto      → Gemini when a Gemini key is present, else Anthropic, else mock
+    #   gemini    → Google Gemini via its OpenAI-compatible endpoint (free tier)
+    #   anthropic → Anthropic Claude Messages API
+    #   mock      → deterministic in-process responses (no network, no key)
+    LLM_PROVIDER: Literal["auto", "gemini", "anthropic", "mock"] = "auto"
+
+    GEMINI_API_KEY: str | None = None
+    # Google also documents GOOGLE_API_KEY as the conventional env var name.
+    GOOGLE_API_KEY: str | None = None
+    GEMINI_MODEL: str = "gemini-2.0-flash"
+    GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+    ANTHROPIC_API_KEY: str | None = None
+    ANTHROPIC_MODEL: str = "claude-3-5-sonnet-20240620"
+
+    # Shared LLM HTTP behaviour
+    LLM_TIMEOUT_SECONDS: float = 90.0
+    LLM_MAX_RETRIES: int = 3
+    LLM_MAX_OUTPUT_TOKENS: int = 4096
+
+    # Maximum number of filing-section characters sent to an agent.  Gemini's
+    # free tier has a generous context window, but keeping prompts bounded
+    # controls latency and cost on every provider.
+    MAX_FILING_CONTEXT_CHARS: int = 48_000
+
+    @model_validator(mode="after")
+    def _promote_google_api_key(self) -> "Settings":
+        """Treat ``GOOGLE_API_KEY`` as a synonym for ``GEMINI_API_KEY``."""
+        if not self.GEMINI_API_KEY and self.GOOGLE_API_KEY:
+            self.GEMINI_API_KEY = self.GOOGLE_API_KEY
+        return self
 
     # ── Authentication ────────────────────────────────────────────────────────
     SECRET_KEY: str  # cryptographically random string used to sign JWTs
@@ -61,6 +96,10 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     # Keep OpenAPI docs available in production when explicitly enabled.
     ENABLE_DOCS: bool = False
+    # Run the debate inline (FastAPI BackgroundTasks) if the Celery broker is
+    # unavailable.  This makes local development work without Redis while
+    # production still uses the Celery worker.
+    RUN_DEBATE_INLINE_FALLBACK: bool = True
 
 
 # Module-level singleton — import this everywhere instead of constructing
