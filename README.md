@@ -192,9 +192,11 @@ open https://theta-api.onrender.com/docs
 - Render does not offer free standalone background workers, so `start.sh` runs
   the Celery worker inside the web service (`RUN_CELERY_WORKER=1`). On a paid
   plan you can split it into a dedicated `type: worker` service.
-- The Next.js frontend is **not** part of the Blueprint; its current
-  dependencies need to be reconciled before it can be deployed as a Node
-  service.
+- The Next.js frontend is served by the same Render web service: `frontend/`
+  is exported statically (`output: "export"`) and copied to `backend/static`,
+  which FastAPI mounts at `/`. One URL serves both the UI and the API.
+  To rebuild the UI: `cd frontend && npm install && npm run build` then copy
+  `frontend/out` to `backend/static`.
 
 ### Manual deployment (without the Blueprint)
 

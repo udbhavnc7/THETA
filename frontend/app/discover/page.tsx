@@ -55,7 +55,7 @@ export default function DiscoverPage() {
           exchange: hit.exchange,
         }),
       })
-      router.push(`/companies/${company.id}`)
+      router.push(`/companies/?id=${company.id}`)
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not resolve company")
       setResolving(null)

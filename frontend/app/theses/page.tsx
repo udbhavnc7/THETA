@@ -85,7 +85,7 @@ export default function ThesesPage() {
                       </td>
                       <td className="px-5 py-4 text-right">
                         <Link
-                          href={`/theses/${thesis.thesis_id}`}
+                          href={`/theses/detail/?id=${thesis.thesis_id}`}
                           className="nav-link"
                         >
                           Open →

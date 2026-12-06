@@ -5,8 +5,15 @@
  * (e.g. https://theta-api-mgz8.onrender.com); it defaults to localhost.
  */
 
-export const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ?? "http://localhost:8000"
+export const API_BASE = (() => {
+  const explicit = process.env.NEXT_PUBLIC_API_URL
+  if (explicit) return explicit.replace(/\/$/, "")
+  // Same-origin deployment (frontend served by the FastAPI app).
+  if (typeof window !== "undefined" && window.location.port === "3000") {
+    return "http://localhost:8000"
+  }
+  return ""
+})()
 
 export class ApiError extends Error {
   status: number

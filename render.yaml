@@ -81,19 +81,3 @@ services:
         value: "true"
       - key: RUN_CELERY_WORKER
         value: "1"
-
-  # ── Frontend (Next.js) ──────────────────────────────────────────────────────
-  - type: web
-    name: theta-web
-    runtime: node
-    plan: free
-    region: singapore
-    rootDir: frontend
-    buildCommand: npm install && npm run build
-    startCommand: npm run start -- -p $PORT
-    healthCheckPath: /
-    envVars:
-      - key: NODE_VERSION
-        value: 22.11.0
-      - key: NEXT_PUBLIC_API_URL
-        value: https://theta-api-mgz8.onrender.com

@@ -12,9 +12,11 @@ Responsibilities of this module:
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from config import settings
 from companies.router import router as companies_router
@@ -126,3 +128,13 @@ api_router.include_router(research_router)
 api_router.include_router(theses_router)
 
 app.include_router(api_router)
+
+# ---------------------------------------------------------------------------
+# Frontend (Next.js static export)
+# ---------------------------------------------------------------------------
+# The monochrome UI is exported by `npm run build` in frontend/ and copied to
+# backend/static.  Mounting it last at "/" means every API route, /health and
+# /docs keep precedence, while the UI is served at the root URL.
+_static_dir = Path(__file__).resolve().parent / "static"
+if _static_dir.is_dir():
+    app.mount("/", StaticFiles(directory=_static_dir, html=True), name="frontend")
