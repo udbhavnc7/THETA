@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from datetime import date
 from types import TracebackType
@@ -213,6 +214,12 @@ class EdgarClient:
         Returns a list of dicts with keys:
         ``cik``, ``entity_name``, ``tickers``, ``exchanges``.
 
+        The EFTS search-index endpoint returns *filing*-level hits shaped like
+        ``{"ciks": ["0000320193"], "display_names": ["Apple Inc.  (AAPL)  (CIK
+        0000320193)"]}``.  Hits are normalised to company-level results and
+        de-duplicated by CIK.  The older ``entity_name``/``tickers`` shape is
+        also supported for backwards compatibility.
+
         Satisfies Requirement 1.1.
         """
         today = date.today().isoformat()
@@ -225,25 +232,54 @@ class EdgarClient:
 
         hits: list[dict[str, Any]] = data.get("hits", {}).get("hits", [])
         results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
         for hit in hits:
             source = hit.get("_source", {})
-            entity_name: str = source.get("entity_name", "")
-            cik: str = str(source.get("file_num", source.get("cik", "")))
+            entity_name: str = source.get("entity_name", "") or ""
+            ciks: list[str] = source.get("ciks") or []
+            cik: str = str(source.get("cik") or (ciks[0] if ciks else "") or "")
 
-            # The search index may surface company-level or filing-level hits;
-            # extract ticker/exchange where available.
-            tickers: list[str] = source.get("tickers", []) or []
-            exchanges: list[str] = source.get("exchanges", []) or []
+            tickers: list[str] = [
+                str(t).strip().upper()
+                for t in (source.get("tickers") or [])
+                if str(t).strip()
+            ]
+            exchanges: list[str] = [
+                str(e).strip()
+                for e in (source.get("exchanges") or [])
+                if str(e).strip()
+            ]
 
-            if entity_name:
-                results.append(
-                    {
-                        "cik": cik,
-                        "entity_name": entity_name,
-                        "tickers": tickers,
-                        "exchanges": exchanges,
-                    }
-                )
+            display_names: list[str] = source.get("display_names") or []
+            display = display_names[0] if display_names else ""
+            if display and (not entity_name or not cik):
+                # "Apple Inc.  (AAPL)  (CIK 0000320193)"
+                if not entity_name:
+                    entity_name = display.split("  (")[0].strip()
+                for group in re.findall(r"\(([^)]+)\)", display):
+                    group = group.strip()
+                    if group.upper().startswith("CIK"):
+                        cik = cik or group[3:].strip()
+                    elif group and not tickers:
+                        tickers = [group.upper()]
+
+            if not entity_name:
+                continue
+
+            key = cik or entity_name.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(
+                {
+                    "cik": cik,
+                    "entity_name": entity_name,
+                    "tickers": tickers,
+                    "exchanges": exchanges,
+                }
+            )
+
         return results
 
     async def get_submissions(self, cik: str) -> dict[str, Any]:
