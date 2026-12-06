@@ -1,0 +1,793 @@
+{
+  "pbtResults": {},
+  "executionHistory": {
+    "1.1 Initialize monorepo structure with `/backend`, `/frontend`, `/docker` directories and root `README.md`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545950744
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545972056
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546229121
+      }
+    ],
+    "1.2 Create `docker-compose.yml` with services: `api`, `worker`, `db` (PostgreSQL 16), `cache` (Redis 7)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951135
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545975580
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546233181
+      }
+    ],
+    "1.3 Scaffold FastAPI application in `backend/main.py` with health check endpoint, CORS configuration, and pydantic-settings config in `backend/config.py`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951233
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546237553
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546453484
+      }
+    ],
+    "1.4 Set up SQLAlchemy async engine, session factory, and Alembic for migrations in `backend/database.py`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951443
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546240699
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546458340
+      }
+    ],
+    "1.5 Write and apply Alembic migrations for Phase 1 tables: `companies`, `securities`, `filings`, `filing_sections`, `financial_facts`, `financial_calculations`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951532
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546462509
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546605879
+      }
+    ],
+    "1.6 Implement SEC EDGAR API client in `backend/sec_ingestion/edgar_client.py` with rate limiting (10 req/s), compliant User-Agent header, and exponential backoff (3 retries)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951630
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546610519
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796547748902
+      }
+    ],
+    "1.7 Implement company search endpoint `GET /api/v1/companies/search` that queries EDGAR's company search API and returns ranked matches with CIK, name, ticker, and exchange": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951712
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796547756795
+      }
+    ],
+    "1.8 Implement company resolution and persistence: on first select, resolve CIK and persist to `companies` and `securities` tables; handle multi-match disambiguation (Requirement 1.4)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951751
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796547761638
+      }
+    ],
+    "1.9 Implement Celery application in `backend/celery_app.py` and the `ingest_company` task that fetches submissions, filing metadata, and XBRL company facts from EDGAR": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951839
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796546917775
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796547752857
+      }
+    ],
+    "1.10 Implement XBRL facts normalizer in `backend/sec_ingestion/xbrl_normalizer.py` that maps XBRL tags to `financial_facts` rows with all required fields including XBRL extension handling": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545951948
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796547766686
+      }
+    ],
+    "1.11 Implement filing section parser in `backend/filings/section_parser.py` that extracts named sections (MD&A, Risk Factors, Financial Statements) from 10-K and 10-Q HTML/SGML documents": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952067
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796547770515
+      }
+    ],
+    "1.12 Implement the financial calculation engine in `backend/financial_engine/calculator.py` with all 11 required metrics, formula recording, and edge-case handling (zero denominator, missing input, period mismatch, restatement)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952193
+      },
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796548078072
+      }
+    ],
+    "1.13 Write unit tests for the financial calculation engine covering: all formulas with valid inputs, zero-denominator cases, missing-input cases, and period-mismatch cases (minimum 50 test cases)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952320
+      }
+    ],
+    "1.14 Write property-based tests (pytest-hypothesis) for financial calculation determinism, growth metric invertibility, and missing-input handling completeness": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952437
+      }
+    ],
+    "1.15 Write integration tests for the SEC ingestion pipeline against a local PostgreSQL testcontainer, verifying that financial facts are stored with all required metadata fields": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952607
+      }
+    ],
+    "2.1 Implement `GET /api/v1/companies/{id}` endpoint returning company profile; display labeled placeholder for missing EDGAR fields (never fabricate)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952719
+      }
+    ],
+    "2.2 Implement `GET /api/v1/companies/{id}/financials` endpoint with annual/quarterly toggle, returning financial facts with full metadata (metric, tag, value, unit, period, accession number, source URL)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952792
+      }
+    ],
+    "2.3 Implement restatement detection: when a later filing restates a value, flag `restated=True` in `financial_facts` and surface both values via the financials endpoint": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952866
+      }
+    ],
+    "2.4 Implement `GET /api/v1/companies/{id}/calculations` endpoint returning computed financial ratios with formula ID, input fact references, computed value, unit, and timestamp": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545952965
+      }
+    ],
+    "2.5 Implement `GET /api/v1/companies/{id}/filings` endpoint listing filings with type, accession number, filing date, and reporting period": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953062
+      }
+    ],
+    "2.6 Implement `GET /api/v1/filings/{id}/sections` endpoint returning parsed filing sections with section name and text, supporting section-level search": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953158
+      }
+    ],
+    "2.7 Implement Research Snapshot creation in `backend/research/snapshot_builder.py`: freeze company profile, financial facts, calculations, filing metadata, evidence references, model version, and prompt versions into an immutable JSON blob stored in `research_snapshots`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953243
+      }
+    ],
+    "2.8 Add a database-level constraint (trigger or application guard) that prevents any UPDATE or DELETE on the `research_snapshots` table": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953332
+      }
+    ],
+    "2.9 Scaffold Next.js 14 app in `/frontend` with Tailwind CSS, shadcn/ui, and TypeScript; configure API base URL via environment variable": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953428
+      }
+    ],
+    "2.10 Build Company Search page (`/discover`) with debounced search input, results list showing name/ticker/exchange, and navigation to Company page": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953522
+      }
+    ],
+    "2.11 Build Company Overview page (`/companies/[id]`) showing profile fields, with labeled \"Data unavailable\" placeholders for missing fields": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953653
+      }
+    ],
+    "2.12 Build Financial Statements page (`/companies/[id]/financials`) with annual/quarterly toggle, four-period side-by-side view, per-cell source inspection drawer": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953765
+      }
+    ],
+    "2.13 Build Filing Explorer page (`/companies/[id]/filings`) with filing list, section navigation, and in-document text search": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953816
+      }
+    ],
+    "2.14 Write API integration tests for all Phase 2 endpoints using pytest and a test database": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545953942
+      }
+    ],
+    "3.1 Write and apply Alembic migrations for Phase 3 tables: `research_analyses`, `research_snapshots` (if not already created), `agent_runs`, `debate_messages`, `claims`, `evidence_references`, `verification_results`, `judge_reports`, `model_versions`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954056
+      }
+    ],
+    "3.2 Define all Pydantic schemas in `backend/agents/schemas.py`: `AgentInput`, `AnalystOutput`, `ClaimDraft`, `Argument`, `CounterArgument`, `AuditorOutput`, `VerificationResult`, `JudgeOutput`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954179
+      }
+    ],
+    "3.3 Implement the Anthropic Claude API client wrapper in `backend/agents/claude_client.py` with retry logic (3 attempts, exponential backoff), structured JSON output mode, and prompt/document separation": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954255
+      }
+    ],
+    "3.4 Implement prompt injection prevention: wrap all filing content in `<source_document>` XML delimiters with accession number and type attributes; include agent instructions to treat inner content as external data only": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954312
+      }
+    ],
+    "3.5 Implement Bull Analyst agent in `backend/agents/bull_agent.py` with system prompt covering financial strengths, growth, competitive advantages, catalysts, and mandatory negative-evidence acknowledgment; validate output with Pydantic": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954518
+      }
+    ],
+    "3.6 Implement Bear Analyst agent in `backend/agents/bear_agent.py` with system prompt covering weaknesses, risks, declining metrics, competitive threats, and mandatory positive-evidence acknowledgment; validate output with Pydantic": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954621
+      }
+    ],
+    "3.7 Implement debate orchestration Celery chain in `backend/debate/orchestrator.py`: opening (Bull + Bear in parallel chord) → exchange → rebuttals (chord) → closings (chord) → auditor → judge; write each stage to `debate_messages`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954734
+      }
+    ],
+    "3.8 Implement Claim extraction and Claim Ledger writer in `backend/debate/claim_extractor.py`: parse `AnalystOutput.claims`, classify each into one of the eight categories, persist to `claims` with status `pending`, enforce append-only (no updates to existing rows)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954829
+      }
+    ],
+    "3.9 Implement Evidence Auditor agent in `backend/verification/auditor_agent.py` with verification process (extract → type → retrieve source → check period → compare values → context → contradictions → result), authority hierarchy, and Pydantic output validation with two-retry fallback": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954918
+      }
+    ],
+    "3.10 Implement Independent Judge agent in `backend/judging/judge_agent.py` with weighted scoring rubric (accuracy 30%, evidence 25%, reasoning 20%, counterargument 15%, uncertainty 10%), all required output fields, draw/inconclusive outcome support, and Pydantic validation with two-retry fallback": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545954958
+      }
+    ],
+    "3.11 Implement `POST /api/v1/research` endpoint: create `research_analyses` record, build Research Snapshot, enqueue `run_debate` Celery task, return `analysis_id` and status URL": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955073
+      }
+    ],
+    "3.12 Implement `GET /api/v1/research/{id}` and `GET /api/v1/research/{id}/report` endpoints returning analysis status, agent run summaries, and full report when complete": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955173
+      }
+    ],
+    "3.13 Implement `GET /api/v1/research/{id}/claims` endpoint returning the full Claim Ledger with verification statuses": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955248
+      }
+    ],
+    "3.14 Implement `GET /api/v1/research/{id}/verification` and `GET /api/v1/claims/{id}` endpoints returning Auditor results and single-claim detail": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955320
+      }
+    ],
+    "3.15 Implement `GET /api/v1/research/{id}/judge` endpoint returning the Judge report with all required fields; include disclaimer text in the response body": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955386
+      }
+    ],
+    "3.16 Build Debate Room page (`/debate/[analysisId]`) with: timeline of debate stages, Claim Ledger table with verification status badges, Auditor results panel, Judge verdict card with disclaimer": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955456
+      }
+    ],
+    "3.17 Implement Server-Sent Events (SSE) endpoint `GET /api/v1/research/{id}/stream` to push analysis status updates to the frontend so users see live progress without polling": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955570
+      }
+    ],
+    "3.18 Write property-based tests for Research Snapshot immutability and Claim Ledger append-only invariants": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955645
+      }
+    ],
+    "3.19 Write property-based tests for verification status exhaustiveness: for any claim processed by the Auditor, the status must be exactly one of the six allowed values": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955763
+      }
+    ],
+    "3.20 Write integration tests for the full debate pipeline: mock Claude API, verify correct Celery task sequencing, claim creation, verification status updates, and judge report persistence": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955875
+      }
+    ],
+    "4.1 Write and apply Alembic migrations for Phase 4 tables: `theses`, `thesis_versions`, `thesis_assumptions`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545955949
+      }
+    ],
+    "4.2 Implement `POST /api/v1/theses` endpoint: create thesis and first `thesis_versions` record (immutable) with all required fields; link to company and user": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956041
+      }
+    ],
+    "4.3 Implement `PATCH /api/v1/theses/{id}` endpoint: create new `thesis_versions` record storing previous version, updated content, timestamp, and change reason; never modify existing version rows": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956173
+      }
+    ],
+    "4.4 Implement `GET /api/v1/theses/{id}/history` endpoint returning all versions in chronological order with per-version change reason and timestamp": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956343
+      }
+    ],
+    "4.5 Implement thesis-analysis association: allow `POST /api/v1/research` to accept optional `thesis_version_id`, linking the resulting analysis to that thesis snapshot": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956438
+      }
+    ],
+    "4.6 Implement thesis status state machine in `backend/theses/status.py` enforcing valid transitions between: Draft → Under Review → Active → Strengthened/Weakened → Invalidated/Archived": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956580
+      }
+    ],
+    "4.7 Build My Theses page (`/theses`) with list grouped by status and links to create a new thesis from company page and from research results page": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956769
+      }
+    ],
+    "4.8 Build Thesis Detail page (`/theses/[id]`) showing current assumptions, catalysts, invalidation conditions, status badge, and version history timeline": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956880
+      }
+    ],
+    "4.9 Build Thesis Create/Edit form with fields for positive/negative assumptions, investment horizon, catalysts, and invalidation conditions; require change reason on edit": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545956976
+      }
+    ],
+    "4.10 Write integration tests for thesis CRUD: create, update (verify new version created, old version unchanged), history retrieval, and status transitions": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957059
+      }
+    ],
+    "5.1 Write and apply Alembic migrations for Phase 5 tables: `watchlists`, `monitoring_events`, `notifications`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957185
+      }
+    ],
+    "5.2 Implement `POST /monitoring/companies` and `DELETE /monitoring/companies/{id}` endpoints to manage the user's watchlist": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957316
+      }
+    ],
+    "5.3 Implement Celery beat periodic task `check_new_filings` that runs hourly, queries EDGAR for each watched company, and identifies filings with an acceptance timestamp newer than the last ingestion": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957445
+      }
+    ],
+    "5.4 Implement the thesis comparison engine in `backend/monitoring/thesis_comparator.py`: for each newly ingested filing, extract relevant financial facts and management disclosures, compare against active thesis assumptions, and produce a structured diff": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957511
+      }
+    ],
+    "5.5 Implement Monitoring Event creation: when a meaningful change is detected, persist to `monitoring_events` with accession number, affected assumption, change type, previous value, new value, and detection timestamp": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957673
+      }
+    ],
+    "5.6 Implement notification dispatch in `backend/notifications/dispatcher.py`: on Monitoring Event creation, write a `notifications` row and (optionally) send email via a configured SMTP provider": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957795
+      }
+    ],
+    "5.7 Add a guard in `check_new_filings` and `thesis_comparator.py` that explicitly prevents any write to `theses` or `thesis_versions` tables": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545957908
+      }
+    ],
+    "5.8 Implement `GET /api/v1/monitoring/events` endpoint returning events for the user, and `POST /monitoring/events/{id}/dismiss` for dismissal": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958061
+      }
+    ],
+    "5.9 Build Monitoring page (`/monitoring`) with event feed showing new filing source, affected assumption, and change description; include dismiss and \"update thesis\" action buttons": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958143
+      }
+    ],
+    "5.10 Write integration tests for monitoring: simulate a new filing ingestion, verify Monitoring Event creation, verify thesis versions are not modified, verify notification is written": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958206
+      }
+    ],
+    "6.1 Write and apply Alembic migrations for Phase 6 tables: `evaluation_runs`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958269
+      }
+    ],
+    "6.2 Implement `POST /api/v1/historical/replay` endpoint: accept company ID, historical analysis date, and cutoff date; validate that cutoff is in the past; enqueue `run_historical_replay` Celery task": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958328
+      }
+    ],
+    "6.3 Implement `run_historical_replay` Celery task in `backend/historical_lab/replay_runner.py`: build Research Snapshot filtered to filings with EDGAR acceptance timestamp ≤ cutoff; record source timestamps, filing timestamps, retrieval timestamps, data version, model version, and prompt version": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958390
+      }
+    ],
+    "6.4 Implement cutoff enforcement guard: reject any financial fact or filing whose publication timestamp is after the specified cutoff before it can enter the Historical Replay snapshot": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958450
+      }
+    ],
+    "6.5 Implement evaluation metrics calculator in `backend/historical_lab/evaluator.py`: compute Bull/Bear argument quality, claim accuracy, citation accuracy, Judge consistency, and forecast calibration; persist to `evaluation_runs`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958580
+      }
+    ],
+    "6.6 Implement replay reproducibility: given the same inputs, model version, and prompt version, `run_historical_replay` must produce structurally identical Research Snapshots and agent inputs": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958651
+      }
+    ],
+    "6.7 Implement limitation documentation: when evaluation metrics require ground-truth data not available at the cutoff, write an explicit limitation note in `evaluation_runs.limitations`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958794
+      }
+    ],
+    "6.8 Build Historical Lab page (`/historical`) with replay configuration form (company, analysis date, cutoff date), evaluation results dashboard showing all metrics, and limitations panel": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958859
+      }
+    ],
+    "6.9 Write property-based tests for historical cutoff enforcement: generate arbitrary sets of filings with random timestamps and verify that all filings in the resulting snapshot predate the cutoff": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545958914
+      }
+    ],
+    "6.10 Write integration tests for Historical Replay: create a snapshot with a past cutoff, verify no post-cutoff filings are included, run the pipeline, and verify evaluation metrics are persisted": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959041
+      }
+    ],
+    "7.1 Write and apply Alembic migrations for Phase 7 tables: `users`, `subscriptions`": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959151
+      }
+    ],
+    "7.2 Implement user registration endpoint `POST /auth/register` with bcrypt password hashing and email uniqueness enforcement": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959261
+      }
+    ],
+    "7.3 Implement login/logout/refresh endpoints with 15-minute access JWT, 7-day httpOnly refresh cookie, and Redis-backed token denylist on logout": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959409
+      }
+    ],
+    "7.4 Implement rate limiting on `/auth/login` and `/auth/register`: block after 5 consecutive failures within a 10-minute window using Redis counters": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959547
+      }
+    ],
+    "7.5 Implement per-request authorization middleware that enforces row-level tenant isolation for all user-owned resources (theses, analyses, monitoring)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959677
+      }
+    ],
+    "7.6 Implement `DELETE /users/me` account deletion: soft-delete user, purge PII from `users` row, anonymize related records": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959796
+      }
+    ],
+    "7.7 Implement `GET /users/me/export` endpoint returning all user data as a JSON archive": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545959922
+      }
+    ],
+    "7.8 Implement role-based authorization guard for Admin-only endpoints (user management, system health, usage stats)": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960107
+      }
+    ],
+    "7.9 Implement subscription plan enforcement middleware: check `subscriptions` table on each research/debate/monitoring request and return 429 with upgrade message when plan limit is reached": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960199
+      }
+    ],
+    "7.10 Implement usage counter increment in `billing/usage_tracker.py` for research analyses, debate runs, and monitoring slots; write per-user counters to `subscriptions` or a usage ledger table": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960332
+      }
+    ],
+    "7.11 Implement subscription downgrade on payment failure: set plan to Free, enforce Free limits, write notification, do not delete research data": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960423
+      }
+    ],
+    "7.12 Configure OpenTelemetry tracing and structured logging in FastAPI and Celery: emit request IDs, latencies, error codes, and agent execution times": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960535
+      }
+    ],
+    "7.13 Configure Sentry (or equivalent) error reporting in both the API and Celery worker processes": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960641
+      }
+    ],
+    "7.14 Implement TLS enforcement: configure the reverse proxy (nginx or cloud load balancer) to redirect HTTP to HTTPS and enforce TLS 1.2+": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960773
+      }
+    ],
+    "7.15 Build authentication pages in Next.js: `/register` and `/login` with form validation, error display, and redirect on success; store access token in memory, refresh token via httpOnly cookie": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545960909
+      }
+    ],
+    "7.16 Build Settings page (`/settings`) with account info, subscription plan display, notification preferences, and account deletion flow": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545961064
+      }
+    ],
+    "7.17 Write security tests: SQL injection attempts on search and filter params, JWT tampering, cross-user data access attempts, and prompt injection strings in search fields": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545961166
+      }
+    ],
+    "7.18 Write load tests (Locust or k6) for the company search, financial data, and research creation endpoints under sustained concurrent load": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545961276
+      }
+    ],
+    "7.19 Produce deployment runbook documenting: Docker Compose production setup, environment variable checklist, database backup schedule, and rollback procedure": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545961401
+      }
+    ],
+    "7.20 Write end-to-end Playwright tests covering: registration → company search → financial review → start research → view debate → create thesis → monitoring setup": [
+      {
+        "executionId": "eca8b1eb-466e-4fde-98fd-5e967af19161",
+        "chatSessionId": "sess_1bedf90c-6728-472a-b98c-a7100c7c13c9",
+        "timestamp": 1796545961526
+      }
+    ]
+  }
+}

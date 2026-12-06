@@ -121,6 +121,64 @@ app/
 
 ---
 
+## Components and Interfaces
+
+### Backend Components
+
+| Component | Module | Responsibility |
+|---|---|---|
+| **EDGAR Client** | `sec_ingestion/edgar_client.py` | HTTP client for all SEC EDGAR API endpoints with rate limiting and retry logic |
+| **XBRL Normalizer** | `sec_ingestion/xbrl_normalizer.py` | Converts raw XBRL company facts JSON into normalized `financial_facts` rows |
+| **Filing Section Parser** | `filings/section_parser.py` | Extracts named sections from 10-K/10-Q HTML/SGML filing documents |
+| **Financial Calculator** | `financial_engine/calculator.py` | Computes all 11 financial ratios deterministically from `financial_facts`; records formula, inputs, result |
+| **Snapshot Builder** | `research/snapshot_builder.py` | Assembles and freezes an immutable Research Snapshot at analysis start |
+| **Debate Orchestrator** | `debate/orchestrator.py` | Celery task chain managing the full Bull→Bear→Rebuttal→Closing→Audit→Judge sequence |
+| **Claude Client** | `agents/claude_client.py` | Wrapper around Anthropic API with structured output mode, retry, and prompt/document separation |
+| **Bull Agent** | `agents/bull_agent.py` | Generates positive investment thesis with mandatory negative-evidence acknowledgment |
+| **Bear Agent** | `agents/bear_agent.py` | Generates negative investment thesis with mandatory positive-evidence acknowledgment |
+| **Claim Extractor** | `debate/claim_extractor.py` | Parses agent outputs into structured Claim records; enforces append-only write to `claims` table |
+| **Evidence Auditor** | `verification/auditor_agent.py` | Independently verifies each Claim against the Research Snapshot; assigns one of six verification statuses |
+| **Independent Judge** | `judging/judge_agent.py` | Scores both analysts using weighted rubric; produces verdict with all required output fields |
+| **Thesis Comparator** | `monitoring/thesis_comparator.py` | Diffs new filing facts against active thesis assumptions to detect meaningful changes |
+| **Notification Dispatcher** | `notifications/dispatcher.py` | Writes `notifications` rows and optionally sends email on Monitoring Event creation |
+| **Replay Runner** | `historical_lab/replay_runner.py` | Builds cutoff-filtered Research Snapshots for historical analysis; enforces no post-cutoff data |
+| **Evaluator** | `historical_lab/evaluator.py` | Computes benchmark metrics (claim accuracy, citation precision, Judge consistency, etc.) |
+| **Usage Tracker** | `billing/usage_tracker.py` | Increments per-user consumption counters for plan limit enforcement |
+| **Auth Middleware** | `auth/` | Issues/validates JWTs, manages refresh token denylist in Redis |
+| **Authorization Guard** | Middleware applied per-route | Enforces role-based access and row-level tenant isolation |
+
+### Frontend Components
+
+| Component | Path | Responsibility |
+|---|---|---|
+| **SearchBar** | `components/search/SearchBar.tsx` | Debounced company search input; calls `/companies/search`; renders result dropdown |
+| **CompanyCard** | `components/company/CompanyCard.tsx` | Compact company display with name, ticker, exchange badge |
+| **FinancialTable** | `components/financials/FinancialTable.tsx` | Multi-period side-by-side financial statement with per-cell source inspection drawer |
+| **RatioGrid** | `components/financials/RatioGrid.tsx` | Displays calculated financial ratios with formula tooltip and input fact references |
+| **FilingList** | `components/filings/FilingList.tsx` | Lists filings with type badge, date, accession number, and section navigation |
+| **DebateTimeline** | `components/debate/DebateTimeline.tsx` | Renders each debate stage as a chronological timeline with agent-colored messages |
+| **ClaimLedger** | `components/debate/ClaimLedger.tsx` | Table of all Claims with category, verification status badge, and source reference |
+| **JudgeVerdict** | `components/debate/JudgeVerdict.tsx` | Displays judge scores, outcome category, risk summary, and mandatory disclaimer |
+| **ThesisForm** | `components/theses/ThesisForm.tsx` | Create/edit thesis with assumptions, catalysts, invalidation conditions, and change reason |
+| **VersionTimeline** | `components/theses/VersionTimeline.tsx` | Chronological display of all Thesis Versions with change reasons |
+| **MonitoringEventCard** | `components/monitoring/MonitoringEventCard.tsx` | Shows new evidence, affected assumption, and dismiss/update-thesis action buttons |
+| **ReplayConfig** | `components/historical/ReplayConfig.tsx` | Form for company selection, analysis date, and cutoff date with past-date validation |
+| **EvaluationDashboard** | `components/historical/EvaluationDashboard.tsx` | Displays all benchmark metrics and limitations panel |
+| **SubscriptionBanner** | `components/billing/SubscriptionBanner.tsx` | Shows plan limit warnings and upgrade CTA when usage ceiling is reached |
+
+### Key Interfaces
+
+#### Agent Input / Output (Python)
+All agent input and output types are defined as Pydantic `BaseModel` subclasses in `backend/agents/schemas.py`. Every agent run validates its output against the schema before writing to the database; on schema rejection, the system retries up to the configured maximum before marking the run as failed.
+
+#### REST API contract
+The API follows REST conventions with JSON request/response bodies. Long-running operations (research analysis, historical replay) return a job ID immediately; clients poll the status endpoint or subscribe to the SSE stream for completion events.
+
+#### Background job interface
+Celery tasks communicate via Redis. Each task receives its primary key (e.g., `analysis_id`) as its only argument and reads all required data from PostgreSQL, ensuring tasks are idempotent and safe to retry.
+
+---
+
 ## Data Models
 
 ### Core PostgreSQL Tables

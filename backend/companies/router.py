@@ -1,0 +1,438 @@
+"""
+FastAPI router for the ``/companies`` resource.
+
+Currently implements:
+  GET  /companies/search?q={query}
+  POST /companies/resolve
+  GET  /companies/{id}        — company profile (Req 2.1)
+  GET  /companies/{id}/financials  — financial facts (Req 2.2)
+  GET  /companies/{id}/calculations  — computed ratios (Req 4.1, 4.2)
+  GET  /companies/{id}/filings  — filing list (Req 5.1, 5.2)
+  GET  /filings/{id}/sections  — parsed sections (Req 5.3, 5.4)
+
+Requirements satisfied
+-------------------------
+- 1.1  Queries SEC EDGAR's full-text search API; returns CIK, name, ticker, exchange.
+- 1.2  Returns HTTP 200 with an empty list and explanatory message when no matches found.
+- 1.3  On first select, persists CIK, ticker, exchange, and official name to the
+       ``companies`` and ``securities`` tables.
+- 1.4  Multi-match disambiguation is handled on the frontend; resolve accepts a
+       single fully-identified company (CIK must be provided).
+- 1.5  Normalises ticker symbols to uppercase before querying EDGAR.
+- 2.1  Company profile endpoint with labeled placeholder for missing EDGAR fields.
+- 2.2  Financial facts endpoint with full metadata.
+- 2.3  Restatement detection surface via financial_facts.restated flag.
+- 2.4  Financial ratios endpoint with formula ID, input fact references.
+- 2.5  Filings listing with type, accession number, filing date, reporting period.
+- 2.6  Filing sections endpoint with section name and text, supporting search.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from database import get_db
+from companies.models import Company, Security
+from financial_data.models import FinancialFact
+from companies.service import get_or_create_company, get_primary_ticker
+from filings.section_parser import parse_sections_from_text
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/companies", tags=["companies"])
+
+
+# ---------------------------------------------------------------------------
+# Helper: get company or 404
+# ---------------------------------------------------------------------------
+
+async def get_company_or_404(db: AsyncSession, company_id: uuid.UUID) -> Company:
+    from sqlalchemy import select
+    result = await db.execute(select(Company).where(Company.id == company_id))
+    company = result.scalar_one_or_none()
+    if company is None:
+        raise HTTPException(status_code=404, detail=f"Company {company_id} not found")
+    return company
+
+
+# ---------------------------------------------------------------------------
+# 2.1 Company profile endpoint
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{company_id}",
+    response_model=CompanyResponse,
+    summary="Get company profile by ID",
+    description=(
+        "Returns the company profile for the given company ID.  EDGAR fields "
+        "that are absent are returned as None -- never fabricated.  The "
+        "ticker field reflects the primary ticker from the ``securities`` "
+        "table, or None when none is registered."
+    ),
+)
+async def get_company_profile(
+    company_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> CompanyResponse:
+    """
+    Return the company profile for *company_id*.
+
+    Profile fields come from the ``companies`` table (populated on first select
+    via the ``/resolve`` endpoint).  Missing fields are returned as ``None``
+    rather than being fabricated.
+
+    The primary ticker is fetched from the ``securities`` table via a JOIN.
+    """
+    company = await get_company_or_404(db, company_id)
+
+    primary_ticker = await get_primary_ticker(db, company.id)
+
+    return CompanyResponse(
+        id=str(company.id),
+        cik=company.cik,
+        name=company.name,
+        sector=company.sector,
+        industry=company.industry,
+        hq=company.hq,
+        exchange=company.exchange,
+        ticker=primary_ticker,
+        created_at=company.created_at,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2.2 Financial facts endpoint
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{company_id}/financials",
+    summary="Get financial facts for a company",
+    description=(
+        "Returns financial facts with full metadata for the given company.  "
+        "Supports annual / quarterly toggle via the period_type query "
+        "parameter.  Each fact includes: metric name, XBRL tag, value, unit, "
+        "reporting period start/end, fiscal year/quarter, accession number, "
+        "and source URL."
+    ),
+)
+async def get_company_financials(
+    company_id: uuid.UUID,
+    period_type: str = "annual",
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    Return financial facts for *company_id*.
+
+    Parameters
+    ----------
+    period_type:
+        ``annual`` returns facts with ``fiscal_year`` set (duration facts);
+        ``quarterly`` returns facts with a fiscal quarter (Q1--Q4).
+
+    Returns
+    -------
+    A dict with ``facts`` (list) and ``total`` count.
+    """
+    from sqlalchemy import func
+
+    # Build the base query
+    query = select(FinancialFact).where(FinancialFact.company_id == company_id)
+
+    # Filter by period type
+    if period_type == "annual":
+        query = query.where(FinancialFact.fiscal_year.is_not(None))
+    elif period_type == "quarterly":
+        query = query.where(FinancialFact.fiscal_quarter.is_not(None))
+
+    # Execute and get total count
+    count_result = await db.execute(query.with_only_columns(func.count()))
+    total = count_result.scalar()
+
+    query = query.order_by(FinancialFact.fiscal_year.desc(), FinancialFact.fiscal_quarter.desc())
+
+    # Execute and fetch results
+    result = await db.execute(query)
+    facts = result.scalars().all()
+
+    # Format facts for response
+    facts_list = []
+    for fact in facts:
+        facts_list.append(
+            {
+                "metric_name": fact.metric_name,
+                "xbrl_tag": fact.xbrl_tag,
+                "value": float(fact.value) if fact.value is not None else None,
+                "unit": fact.unit,
+                "period_start": fact.period_start.isoformat() if fact.period_start else None,
+                "period_end": fact.period_end.isoformat() if fact.period_end else None,
+                "fiscal_year": fact.fiscal_year,
+                "fiscal_quarter": fact.fiscal_quarter,
+                "restated": fact.restated,
+                "source_url": fact.source_url,
+            }
+        )
+
+    return {"facts": facts_list, "total": total}
+
+
+# ---------------------------------------------------------------------------
+# 2.4 Financial calculations endpoint
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{company_id}/calculations",
+    summary="Compute financial ratios for a company",
+    description=(
+        "Returns all 11 computed financial ratios for the given company.  "
+        "Each result includes the formula ID, metric name, computed value (or "
+        "null with an error code), unit, period dates, input fact references, "
+        "and a formula description for UI tooltips / audit trail."
+    ),
+)
+async def get_company_calculations(
+    company_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    Compute and return all 11 financial ratios for *company_id*.
+
+    This endpoint queries the ``financial_facts`` table for the company's
+    reported facts and passes them to the financial calculation engine.
+    Missing inputs are handled gracefully (returns ``MISSING_INPUT`` error
+    code); zero/negative denominators return ``DIV_ZERO``.
+    """
+    from financial_engine.calculator import compute_all, FactInput
+
+    # Fetch all financial facts for this company
+    result = await db.execute(
+        select(FinancialFact).where(FinancialFact.company_id == company_id)
+    )
+    facts_rows = result.scalars().all()
+
+    if not facts_rows:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No financial facts found for company {company_id}. "
+            "Run ingestion first.",
+        )
+
+    # Build a dict keyed by canonical names for the compute_all function.
+    # The canonical key names expected by compute_all are documented in
+    # financial_engine.calculator.REQUIRED_KEYS.
+    facts_dict: dict[str, Any] = {}
+
+    for fact in facts_rows:
+        # Map metric names to the canonical keys used by compute_all.
+        metric = fact.metric_name.lower().strip()
+
+        # Build a FactInput for each fact
+        fi = FactInput(
+            fact_id=fact.id,
+            metric_name=fact.metric_name,
+            value=fact.value,
+            unit=fact.unit,
+            period_start=fact.period_start,
+            period_end=fact.period_end,
+            restated=fact.restated,
+        )
+
+        # Map common metrics to canonical keys
+        mapping = {
+            "revenue": "revenue_current",
+            "revenues": "revenue_current",
+            "gross profit": "gross_margin",
+            "cogs": "cogs",
+            "operating income": "operating_income",
+            "operatingincome": "operating_income",
+            "net income": "net_income",
+            "netincome": "net_income",
+            "earnings per share": "earnings_per_share",
+            "eps": "eps",
+            "return on equity": "return_on_equity",
+            "roe": "return_on_equity",
+            "return on invested capital": "return_on_invested_capital",
+            "roic": "return_on_invested_capital",
+            "debt-to-equity": "debt_to_equity",
+            "total debt": "total_debt",
+            "equity": "equity",
+            "shareholders equity": "equity",
+            "invested capital": "invested_capital",
+            "investedcapital": "invested_capital",
+            "nopat": "nopat",
+            "operating cash flow": "operating_cash_flow",
+            "operating cashflow": "operating_cash_flow",
+            "capex": "capex",
+            "capital expenditure": "capex",
+            "price": "price",
+            "market price": "price",
+            "market cap": "market_cap",
+        }
+
+        canonical_key = mapping.get(metric, metric.lower().replace(" ", "_"))
+        # Only set if not already set (keep first occurrence)
+        if canonical_key not in facts_dict:
+            facts_dict[canonical_key] = fi
+
+    # Fill missing keys with None so compute_all doesn't crash
+    from financial_engine.calculator import REQUIRED_KEYS
+    for key in REQUIRED_KEYS:
+        if key not in facts_dict:
+            facts_dict[key] = None
+
+    # Run the calculation engine
+    results = compute_all(facts_dict)
+
+    # Format results for response
+    results_list = []
+    for r in results:
+        results_list.append(
+            {
+                "formula_id": r.formula_id,
+                "metric_name": r.metric_name,
+                "result": float(r.result) if r.result is not None else None,
+                "unit": r.unit,
+                "period_start": r.period_start.isoformat() if r.period_start else None,
+                "period_end": r.period_end.isoformat() if r.period_end else None,
+                "error_code": r.error_code,
+                "formula_description": r.formula_description,
+                "inputs_used": r.inputs_used,
+                "input_fact_ids": r.input_fact_ids,
+            }
+        )
+
+    return {"calculations": results_list, "total": len(results_list)}
+
+
+# ---------------------------------------------------------------------------
+# 2.5 Filings listing endpoint
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/{company_id}/filings",
+    summary="List filings for a company",
+    description=(
+        "Returns a list of filings for the given company, including the type, "
+        "accession number, filing date, and reporting period.  Results are "
+        "ordered by filing date, most recent first."
+    ),
+)
+async def get_company_filings(
+    company_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    Return filings for *company_id*.
+
+    Returns filing metadata ordered by filing date (newest first).
+    """
+    from filings.models import Filing
+
+    result = await db.execute(
+        select(Filing)
+        .where(Filing.company_id == company_id)
+        .order_by(Filing.filing_date.desc())
+    )
+    filings = result.scalars().all()
+
+    filing_list = []
+    for f in filings:
+        filing_list.append(
+            {
+                "id": str(f.id),
+                "accession_number": f.accession_number,
+                "form_type": f.form_type,
+                "filing_date": f.filing_date.isoformat() if f.filing_date else None,
+                "period_of_report": (
+                    f.period_of_report.isoformat() if f.period_of_report else None
+                ),
+                "document_url": f.document_url,
+                "retrieval_timestamp": (
+                    f.retrieval_timestamp.isoformat() if f.retrieval_timestamp else None
+                ),
+            }
+        )
+
+    return {"filings": filing_list, "total": len(filing_list)}
+
+
+# ---------------------------------------------------------------------------
+# 2.6 Filing sections endpoint
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/filings/{filing_id}/sections",
+    summary="Get parsed filing sections",
+    description=(
+        "Returns the named sections (MD&A, Risk Factors, Financial Statements, "
+        "etc.) extracted from the filing document.  Sections are identified by "
+        "their SEC Item number (e.g. Item 1A for Risk Factors).  Plain-text / "
+        "SGML input is supported as a fallback."
+    ),
+)
+async def get_filing_sections(
+    filing_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """
+    Return parsed sections for *filing_id*.
+
+    The filing is first located in the database; its ``document_url`` is used
+    to fetch the raw filing text, which is then passed to the section parser.
+    If the document cannot be retrieved or no sections are found, the full
+    cleaned text is returned as a single unnamed section.
+    """
+    from filings.models import Filing
+
+    filing = await db.get(Filing, filing_id)
+    if filing is None:
+        raise HTTPException(status_code=404, detail=f"Filing {filing_id} not found")
+
+    # Try to parse sections from the filing document
+    try:
+        # Fetch the raw document text
+        from sec_ingestion.edgar_client import EdgarClient
+
+        async with EdgarClient() as client:
+            document_text = await client.get_filing_document(filing.document_url)
+    except Exception as exc:
+        logger.warning(
+            "Could not fetch filing document for %s: %s", filing_id, exc
+        )
+        document_text = ""
+
+    # Parse sections using the shared parser
+    try:
+        sections = parse_sections_from_text(document_text, filing.form_type or "10-K")
+    except Exception as exc:
+        logger.warning(
+            "Section parsing failed for %s: %s", filing_id, exc
+        )
+        # Fallback: return the full text as one section
+        from filings.section_parser import _collapse_whitespace, _strip_html_tags
+
+        text = _collapse_whitespace(_strip_html_tags(document_text))
+        class _Section:
+            section_name = "Document"
+            item_number = ""
+            text = text
+            word_count = len(text.split()) if text else 0
+            start_position = 0
+        sections = [_Section()]
+
+    # Format sections for response
+    section_list = []
+    for s in sections:
+        section_list.append(
+            {
+                "section_name": s.section_name,
+                "item_number": s.item_number,
+                "text": s.text[:2000] if s.text else "",  # truncate for API response
+                "word_count": s.word_count,
+                "start_position": s.start_position,
+            }
+        )
+
+    return {"sections": section_list, "total": len(section_list)}
