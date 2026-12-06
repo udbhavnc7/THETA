@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 
 from companies.models import Company
-from financial_data.models import FinancialFact, CalculationResult
+from financial_data.models import FinancialFact
 from sec_ingestion.edgar_client import EdgarClient
 
 

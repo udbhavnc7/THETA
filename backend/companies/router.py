@@ -32,7 +32,9 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, and_, or_
 
 from database import get_db
 from companies.models import Company, Security
@@ -40,7 +42,25 @@ from financial_data.models import FinancialFact
 from companies.service import get_or_create_company, get_primary_ticker
 from filings.section_parser import parse_sections_from_text
 
+from typing import Optional, List, Dict, Any
+
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Pydantic response models
+# ---------------------------------------------------------------------------
+
+class CompanyResponse(BaseModel):
+    id: str
+    cik: str
+    name: str
+    sector: str | None
+    industry: str | None
+    hq: str | None
+    exchange: str | None
+    ticker: str | None
+    created_at: str
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 

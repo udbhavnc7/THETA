@@ -106,56 +106,56 @@ This plan implements the THETA financial research intelligence platform across s
 
 ## Phase 3 — AI Research Committee
 
-- [~] 3.1 Write and apply Alembic migrations for Phase 3 tables: `research_analyses`, `research_snapshots` (if not already created), `agent_runs`, `debate_messages`, `claims`, `evidence_references`, `verification_results`, `judge_reports`, `model_versions`
+- [x] 3.1 Write and apply Alembic migrations for Phase 3 tables: `research_analyses`, `research_snapshots` (if not already created), `agent_runs`, `debate_messages`, `claims`, `evidence_references`, `verification_results`, `judge_reports`, `model_versions`
   _Requirements: 8.8, 9.1, 10.6, 11.6_
 
-- [~] 3.2 Define all Pydantic schemas in `backend/agents/schemas.py`: `AgentInput`, `AnalystOutput`, `ClaimDraft`, `Argument`, `CounterArgument`, `AuditorOutput`, `VerificationResult`, `JudgeOutput`
+- [x] 3.2 Define all Pydantic schemas in `backend/agents/schemas.py`: `AgentInput`, `AnalystOutput`, `ClaimDraft`, `Argument`, `CounterArgument`, `AuditorOutput`, `VerificationResult`, `JudgeOutput`
   _Requirements: 8.6, 10.7, 11.8_
 
-- [~] 3.3 Implement the Anthropic Claude API client wrapper in `backend/agents/claude_client.py` with retry logic (3 attempts, exponential backoff), structured JSON output mode, and prompt/document separation
+- [x] 3.3 Implement the Anthropic Claude API client wrapper in `backend/agents/claude_client.py` with retry logic (3 attempts, exponential backoff), structured JSON output mode, and prompt/document separation
   _Requirements: 17.2, 17.3, 18.3_
 
-- [~] 3.4 Implement prompt injection prevention: wrap all filing content in `<source_document>` XML delimiters with accession number and type attributes; include agent instructions to treat inner content as external data only
+- [x] 3.4 Implement prompt injection prevention: wrap all filing content in `<source_document>` XML delimiters with accession number and type attributes; include agent instructions to treat inner content as external data only
   _Requirements: 17.2, 17.3_
 
-- [~] 3.5 Implement Bull Analyst agent in `backend/agents/bull_agent.py` with system prompt covering financial strengths, growth, competitive advantages, catalysts, and mandatory negative-evidence acknowledgment; validate output with Pydantic
+- [x] 3.5 Implement Bull Analyst agent in `backend/agents/bull_agent.py` with system prompt covering financial strengths, growth, competitive advantages, catalysts, and mandatory negative-evidence acknowledgment; validate output with Pydantic
   _Requirements: 8.3, 8.6, 8.9_
 
-- [~] 3.6 Implement Bear Analyst agent in `backend/agents/bear_agent.py` with system prompt covering weaknesses, risks, declining metrics, competitive threats, and mandatory positive-evidence acknowledgment; validate output with Pydantic
+- [x] 3.6 Implement Bear Analyst agent in `backend/agents/bear_agent.py` with system prompt covering weaknesses, risks, declining metrics, competitive threats, and mandatory positive-evidence acknowledgment; validate output with Pydantic
   _Requirements: 8.4, 8.6, 8.9_
 
-- [~] 3.7 Implement debate orchestration Celery chain in `backend/debate/orchestrator.py`: opening (Bull + Bear in parallel chord) → exchange → rebuttals (chord) → closings (chord) → auditor → judge; write each stage to `debate_messages`
+- [x] 3.7 Implement debate orchestration Celery chain in `backend/debate/orchestrator.py`: opening (Bull + Bear in parallel chord) → exchange → rebuttals (chord) → closings (chord) → auditor → judge; write each stage to `debate_messages`
   _Requirements: 8.2, 8.5_
 
-- [~] 3.8 Implement Claim extraction and Claim Ledger writer in `backend/debate/claim_extractor.py`: parse `AnalystOutput.claims`, classify each into one of the eight categories, persist to `claims` with status `pending`, enforce append-only (no updates to existing rows)
+- [x] 3.8 Implement Claim extraction and Claim Ledger writer in `backend/debate/claim_extractor.py`: parse `AnalystOutput.claims`, classify each into one of the eight categories, persist to `claims` with status `pending`, enforce append-only (no updates to existing rows)
   _Requirements: 9.1, 9.2, 9.3, 9.4_
 
-- [~] 3.9 Implement Evidence Auditor agent in `backend/verification/auditor_agent.py` with verification process (extract → type → retrieve source → check period → compare values → context → contradictions → result), authority hierarchy, and Pydantic output validation with two-retry fallback
+- [x] 3.9 Implement Evidence Auditor agent in `backend/verification/auditor_agent.py` with verification process (extract → type → retrieve source → check period → compare values → context → contradictions → result), authority hierarchy, and Pydantic output validation with two-retry fallback
   _Requirements: 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7_
 
-- [~] 3.10 Implement Independent Judge agent in `backend/judging/judge_agent.py` with weighted scoring rubric (accuracy 30%, evidence 25%, reasoning 20%, counterargument 15%, uncertainty 10%), all required output fields, draw/inconclusive outcome support, and Pydantic validation with two-retry fallback
-  _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 11.8_
+- [x] 3.10 Implement Independent Judge agent in `backend/judging/judge_agent.py` with weighted scoring rubric (accuracy 30%, evidence 25%, reasoning 20%, counterargument 15%, uncertainty 10%), all required output fields, draw/inconclusive outcome support, and Pydantic validation with two-retry fallback
+  _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7, 11.8_
 
-- [~] 3.11 Implement `POST /api/v1/research` endpoint: create `research_analyses` record, build Research Snapshot, enqueue `run_debate` Celery task, return `analysis_id` and status URL
+- [x] 3.11 Implement `POST /api/v1/research` endpoint: create `research_analyses` record, build Research Snapshot, enqueue `run_debate` Celery task, return `analysis_id` and status URL
   _Requirements: 7.1, 8.1_
 
-- [~] 3.12 Implement `GET /api/v1/research/{id}` and `GET /api/v1/research/{id}/report` endpoints returning analysis status, agent run summaries, and full report when complete
+- [x] 3.12 Implement `GET /api/v1/research/{id}` and `GET /api/v1/research/{id}/report` endpoints returning analysis status, agent run summaries, and full report when complete
   _Requirements: 8.8_
 
-- [~] 3.13 Implement `GET /api/v1/research/{id}/claims` endpoint returning the full Claim Ledger with verification statuses
+- [x] 3.13 Implement `GET /api/v1/research/{id}/claims` endpoint returning the full Claim Ledger with verification statuses
   _Requirements: 9.5_
 
-- [~] 3.14 Implement `GET /api/v1/research/{id}/verification` and `GET /api/v1/claims/{id}` endpoints returning Auditor results and single-claim detail
+- [x] 3.14 Implement `GET /api/v1/research/{id}/verification` and `GET /api/v1/claims/{id}` endpoints returning Auditor results and single-claim detail
   _Requirements: 10.6_
 
-- [~] 3.15 Implement `GET /api/v1/research/{id}/judge` endpoint returning the Judge report with all required fields; include disclaimer text in the response body
+- [x] 3.15 Implement `GET /api/v1/research/{id}/judge` endpoint returning the Judge report with all required fields; include disclaimer text in the response body
   _Requirements: 11.6, 11.7_
 
-- [~] 3.16 Build Debate Room page (`/debate/[analysisId]`) with: timeline of debate stages, Claim Ledger table with verification status badges, Auditor results panel, Judge verdict card with disclaimer
+- [x] 3.16 Build Debate Room page (`/debate/[analysisId]`) with: timeline of debate stages, Claim Ledger table with verification status badges, Auditor results panel, Judge verdict card with disclaimer
   _Requirements: 9.5, 11.7_
 
 - [~] 3.17 Implement Server-Sent Events (SSE) endpoint `GET /api/v1/research/{id}/stream` to push analysis status updates to the frontend so users see live progress without polling
-  _Requirements: 8.5_
+  _Requirements: 8.5_ — **Already implemented in `research/router.py` as `research_analysis_stream`** (SSE template with initial event + keepalive events). Frontend event handling can be added in a follow-up.
 
 - [~] 3.18 Write property-based tests for Research Snapshot immutability and Claim Ledger append-only invariants
   _Requirements: 7.3, 9.4_ — **Property Tests 4, 5**
