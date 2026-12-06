@@ -145,6 +145,72 @@ docker compose exec next-app npx playwright test
 
 ---
 
+## Deploying to Render
+
+The repository ships a [Render Blueprint](https://render.com/docs/blueprint-spec)
+(`render.yaml`) that provisions the **API, PostgreSQL, and Redis** on Render's
+free tier using **native Python 3.12** (pinned — the project's dependencies do
+not support Render's 3.14 default).
+
+### One-click deploy
+
+1. Open **<https://render.com/deploy?repo=https://github.com/udbhavnc7/THETA>**
+2. Sign in to Render and connect GitHub if prompted.
+3. When asked, paste your **`ANTHROPIC_API_KEY`** (`SECRET_KEY` is generated
+   automatically).
+4. Click **Apply** — Render creates `theta-db`, `theta-redis`, and `theta-api`,
+   runs all seven Alembic migrations on first boot, and starts the API.
+
+### What gets deployed
+
+| Resource | Type | Plan | Notes |
+|---|---|---|---|
+| `theta-api` | Web service (Python) | Free | FastAPI + in-process Celery worker |
+| `theta-db` | PostgreSQL 16 | Free | Private network only |
+| `theta-redis` | Key Value (Redis) | Free | Private network only |
+
+### Verify the deployment
+
+```bash
+# Health probe (no auth required)
+curl https://theta-api.onrender.com/health
+
+# API liveness + Swagger UI
+curl https://theta-api.onrender.com/api/v1/ping
+open https://theta-api.onrender.com/docs
+```
+
+### Free-tier caveats
+
+- Web services spin down after ~15 minutes of inactivity and cold start on the
+  next request (first request may take ~50 seconds).
+- Free Postgres instances expire **30 days** after creation; upgrade or take a
+  backup before then.
+- Render does not offer free standalone background workers, so `start.sh` runs
+  the Celery worker inside the web service (`RUN_CELERY_WORKER=1`). On a paid
+  plan you can split it into a dedicated `type: worker` service.
+- The Next.js frontend is **not** part of the Blueprint; its current
+  dependencies need to be reconciled before it can be deployed as a Node
+  service.
+
+### Manual deployment (without the Blueprint)
+
+1. Create a **PostgreSQL** instance and a **Key Value** instance in Render.
+2. Create a **Web Service** from this repository:
+   - Runtime: **Python 3.12.11**
+   - Root directory: `backend`
+   - Build command: `pip install -r requirements.txt`
+   - Start command: `bash start.sh`
+   - Health check path: `/health`
+3. Set the environment variables listed in `.env.example` (`DATABASE_URL` and
+   `REDIS_URL` from the Render resources, plus `ANTHROPIC_API_KEY`,
+   `SECRET_KEY`, `EDGAR_USER_AGENT`, `CORS_ORIGINS`, `ENVIRONMENT=production`,
+   `DEBUG=false`, `ENABLE_DOCS=true`, `RUN_CELERY_WORKER=1`). `DATABASE_URL` may
+   use Render's standard `postgresql://` scheme; the app automatically adds the
+   `asyncpg` driver.
+
+---
+
 ## Development Workflow
 
 ### Backend (FastAPI)

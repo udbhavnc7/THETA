@@ -53,10 +53,24 @@ from financial_data.models import FinancialFact, FinancialCalculation  # noqa: F
 # ---------------------------------------------------------------------------
 config = context.config
 
-# Inject DATABASE_URL from environment into the config so that the
-# ``%(DATABASE_URL)s`` placeholder in alembic.ini is resolved.
-database_url = os.environ.get("DATABASE_URL")
+# Inject DATABASE_URL into the config so that the ``%(DATABASE_URL)s``
+# placeholder in alembic.ini is resolved.  Prefer the validated Settings
+# object: it normalises managed-database URLs (e.g. Render's
+# ``postgresql://``) to the asyncpg driver required by the async engine.
+try:
+    from config import settings as _settings
+
+    database_url = _settings.DATABASE_URL
+except Exception:  # pragma: no cover - fallback for partially configured envs
+    database_url = os.environ.get("DATABASE_URL")
+
 if database_url:
+    if database_url.startswith("postgres://"):
+        database_url = "postgresql://" + database_url[len("postgres://"):]
+    if database_url.startswith("postgresql://"):
+        database_url = (
+            "postgresql+asyncpg://" + database_url[len("postgresql://"):]
+        )
     config.set_main_option("sqlalchemy.url", database_url)
 
 # Set up Python logging from alembic.ini.

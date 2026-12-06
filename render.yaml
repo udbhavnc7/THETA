@@ -1,0 +1,78 @@
+# ---------------------------------------------------------------------------
+# Render Blueprint for THETA
+#
+# One-click deploy:
+#   https://render.com/deploy?repo=https://github.com/udbhavnc7/THETA
+#
+# What this provisions (all on Render's free tier):
+#   - theta-db      : PostgreSQL 16 (private network only)
+#   - theta-redis   : Key Value / Redis (private network only)
+#   - theta-api     : FastAPI + in-process Celery worker (512 MB web service)
+#
+# Notes:
+#   * Render's default Python is 3.14; the pinned dependencies require 3.12,
+#     so PYTHON_VERSION is pinned explicitly.
+#   * Free Render Postgres instances expire 30 days after creation.
+#   * Free web services spin down after ~15 minutes of inactivity and cold
+#     start on the next request.
+#   * ANTHROPIC_API_KEY is prompted for at deploy time (sync: false) and is
+#     never stored in the repository.
+# ---------------------------------------------------------------------------
+databases:
+  - name: theta-db
+    databaseName: theta
+    user: theta
+    plan: free
+    region: singapore
+    postgresMajorVersion: "16"
+    ipAllowList: [] # internal connections only
+
+services:
+  # ── Redis / Key Value ─────────────────────────────────────────────────────
+  - type: keyvalue
+    name: theta-redis
+    plan: free
+    region: singapore
+    ipAllowList: [] # internal connections only
+    maxmemoryPolicy: noeviction
+
+  # ── API (with in-process Celery worker) ───────────────────────────────────
+  - type: web
+    name: theta-api
+    runtime: python
+    plan: free
+    region: singapore
+    rootDir: backend
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: bash start.sh
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.11"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: theta-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: theta-redis
+          property: connectionString
+      - key: ANTHROPIC_API_KEY
+        sync: false # prompted in the Render dashboard
+      - key: SECRET_KEY
+        generateValue: true
+      - key: EDGAR_USER_AGENT
+        value: THETA-Platform/1.0 (contact@theta.example)
+      - key: CORS_ORIGINS
+        value: http://localhost:3000,http://127.0.0.1:3000
+      - key: CORS_ORIGIN_REGEX
+        value: 'https://.*\.onrender\.com'
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: ENABLE_DOCS
+        value: "true"
+      - key: RUN_CELERY_WORKER
+        value: "1"
