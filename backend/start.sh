@@ -14,6 +14,11 @@ set -euo pipefail
 # start command rather than a bare uvicorn invocation.
 export THETA_START_SCRIPT=1
 
+# The Celery console script does not add the current directory to sys.path on
+# Render, so local packages (sec_ingestion, debate, monitoring) would fail to
+# import.  Run Celery as a module and make the backend directory explicit.
+export PYTHONPATH="${PYTHONPATH:-}:."
+
 echo "==> Applying database migrations (alembic upgrade head)"
 alembic upgrade head
 
@@ -25,7 +30,7 @@ if [ "${DISABLE_CELERY_WORKER:-0}" != "1" ]; then
   # that the health endpoint can summarise when no worker answers.
   (
     while true; do
-      celery -A celery_app worker \
+      python -m celery -A celery_app worker \
         --loglevel=info \
         --pool=solo \
         --concurrency=1 2>&1 | tee -a /tmp/theta-worker.log || true
@@ -37,7 +42,7 @@ if [ "${DISABLE_CELERY_WORKER:-0}" != "1" ]; then
     echo "==> Starting Celery beat (hourly filing monitor)"
     (
       while true; do
-        celery -A celery_app beat \
+        python -m celery -A celery_app beat \
           --loglevel=info \
           --schedule /tmp/celerybeat-schedule || true
         echo "==> Celery beat exited; restarting in 5s"
