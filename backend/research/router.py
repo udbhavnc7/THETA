@@ -361,6 +361,63 @@ async def get_research_analysis(
 
 
 # ---------------------------------------------------------------------------
+# GET /api/v1/research/{id}/messages
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{analysis_id}/messages",
+    summary="Get the full debate transcript",
+    description=(
+        "Returns every Bull/Bear opening, rebuttal and closing exactly as it "
+        "was persisted by the debate pipeline.  The structured JSON lets the "
+        "UI render the complete argument, not just the judge's summary."
+    ),
+)
+async def get_debate_messages(
+    analysis_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    analysis = await _get_analysis(db, analysis_id)
+
+    rows = (
+        await db.execute(
+            select(DebateMessage)
+            .where(DebateMessage.analysis_id == analysis.id)
+            .order_by(
+                DebateMessage.round_index.asc(),
+                DebateMessage.created_at.asc(),
+                DebateMessage.agent_type.asc(),
+            )
+        )
+    ).scalars().all()
+
+    stage_counts: dict[str, int] = {}
+    messages: list[dict[str, Any]] = []
+    for message in rows:
+        stage_counts[message.stage] = stage_counts.get(message.stage, 0) + 1
+        messages.append(
+            {
+                "id": str(message.id),
+                "stage": message.stage,
+                "round_index": message.round_index,
+                "agent_type": message.agent_type,
+                "agent_name": message.agent_name,
+                "role": message.role,
+                "content": message.content_json or {},
+                "created_at": _iso(message.created_at),
+            }
+        )
+
+    return {
+        "analysis_id": str(analysis.id),
+        "messages": messages,
+        "total": len(messages),
+        "stage_counts": stage_counts,
+    }
+
+
+# ---------------------------------------------------------------------------
 # GET /api/v1/research/{id}/claims
 # ---------------------------------------------------------------------------
 

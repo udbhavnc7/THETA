@@ -40,6 +40,12 @@ from sqlalchemy import select, and_, or_
 
 from database import get_db
 from companies.models import Company, Security
+from financial_data.analysis import (
+    build_annual_series,
+    build_company_brief,
+    serialise_series,
+)
+from financial_data.fact_selection import calculator_inputs
 from financial_data.models import FinancialFact
 from companies.service import get_or_create_company, get_primary_ticker
 from filings.section_parser import parse_sections_from_text
@@ -363,9 +369,10 @@ async def get_company_calculations(
     Missing inputs are handled gracefully (returns ``MISSING_INPUT`` error
     code); zero/negative denominators return ``DIV_ZERO``.
     """
-    from financial_engine.calculator import compute_all, FactInput
+    from financial_engine.calculator import compute_all
 
-    # Fetch all financial facts for this company
+    # Fetch all financial facts for this company.  The shared selector picks
+    # annual periods and the right XBRL tag for each concept.
     result = await db.execute(
         select(FinancialFact).where(FinancialFact.company_id == company_id)
     )
@@ -378,71 +385,7 @@ async def get_company_calculations(
             "Run ingestion first.",
         )
 
-    # Build a dict keyed by canonical names for the compute_all function.
-    # The canonical key names expected by compute_all are documented in
-    # financial_engine.calculator.REQUIRED_KEYS.
-    facts_dict: dict[str, Any] = {}
-
-    for fact in facts_rows:
-        # Map metric names to the canonical keys used by compute_all.
-        metric = fact.metric_name.lower().strip()
-
-        # Build a FactInput for each fact
-        fi = FactInput(
-            fact_id=fact.id,
-            metric_name=fact.metric_name,
-            value=fact.value,
-            unit=fact.unit,
-            period_start=fact.period_start,
-            period_end=fact.period_end,
-            restated=fact.restated,
-        )
-
-        # Map common metrics to canonical keys
-        mapping = {
-            "revenue": "revenue_current",
-            "revenues": "revenue_current",
-            "gross profit": "gross_margin",
-            "cogs": "cogs",
-            "operating income": "operating_income",
-            "operatingincome": "operating_income",
-            "net income": "net_income",
-            "netincome": "net_income",
-            "earnings per share": "earnings_per_share",
-            "eps": "eps",
-            "return on equity": "return_on_equity",
-            "roe": "return_on_equity",
-            "return on invested capital": "return_on_invested_capital",
-            "roic": "return_on_invested_capital",
-            "debt-to-equity": "debt_to_equity",
-            "total debt": "total_debt",
-            "equity": "equity",
-            "shareholders equity": "equity",
-            "invested capital": "invested_capital",
-            "investedcapital": "invested_capital",
-            "nopat": "nopat",
-            "operating cash flow": "operating_cash_flow",
-            "operating cashflow": "operating_cash_flow",
-            "capex": "capex",
-            "capital expenditure": "capex",
-            "price": "price",
-            "market price": "price",
-            "market cap": "market_cap",
-        }
-
-        canonical_key = mapping.get(metric, metric.lower().replace(" ", "_"))
-        # Only set if not already set (keep first occurrence)
-        if canonical_key not in facts_dict:
-            facts_dict[canonical_key] = fi
-
-    # Fill missing keys with None so compute_all doesn't crash
-    from financial_engine.calculator import REQUIRED_KEYS
-    for key in REQUIRED_KEYS:
-        if key not in facts_dict:
-            facts_dict[key] = None
-
-    # Run the calculation engine
-    results = compute_all(facts_dict)
+    results = compute_all(calculator_inputs(facts_rows))
 
     # Format results for response
     results_list = []
@@ -463,6 +406,105 @@ async def get_company_calculations(
         )
 
     return {"calculations": results_list, "total": len(results_list)}
+
+
+# ---------------------------------------------------------------------------
+# 2.4b Fundamentals + deterministic brief
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{company_id}/fundamentals",
+    summary="Annual fundamentals, selected ratios and a deterministic brief",
+    description=(
+        "Returns a clean annual time series (revenue, margins, cash flow, "
+        "balance sheet), the 11 deterministic ratios, and a plain-language "
+        "brief. Every statement is derived from reported SEC facts; missing "
+        "values are exposed instead of estimated."
+    ),
+)
+async def get_company_fundamentals(
+    company_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from sqlalchemy import func
+
+    from financial_engine.calculator import compute_all
+    from filings.models import Filing
+
+    company = await get_company_or_404(db, company_id)
+    primary_ticker = await get_primary_ticker(db, company.id)
+
+    facts = (
+        await db.execute(
+            select(FinancialFact)
+            .where(FinancialFact.company_id == company.id)
+            .order_by(
+                FinancialFact.period_end.desc(),
+                FinancialFact.publication_timestamp.desc(),
+            )
+        )
+    ).scalars().all()
+
+    fact_count = len(facts)
+    filing_count = int(
+        (
+            await db.execute(
+                select(func.count(Filing.id)).where(Filing.company_id == company.id)
+            )
+        ).scalar_one()
+    )
+
+    series = build_annual_series(facts)
+    ratio_results: list[dict[str, Any]] = []
+    if facts:
+        for result in compute_all(calculator_inputs(facts)):
+            ratio_results.append(
+                {
+                    "formula_id": result.formula_id,
+                    "metric_name": result.metric_name,
+                    "result": float(result.result) if result.result is not None else None,
+                    "unit": result.unit,
+                    "period_start": (
+                        result.period_start.isoformat() if result.period_start else None
+                    ),
+                    "period_end": result.period_end.isoformat() if result.period_end else None,
+                    "error_code": result.error_code,
+                    "formula_description": result.formula_description,
+                    "inputs_used": result.inputs_used,
+                    "input_fact_ids": result.input_fact_ids,
+                }
+            )
+
+    brief = build_company_brief(
+        company_name=company.name,
+        ticker=primary_ticker,
+        series=series,
+        ratio_results=ratio_results,
+        fact_count=fact_count,
+        filing_count=filing_count,
+    )
+
+    return {
+        "company": {
+            "id": str(company.id),
+            "cik": company.cik,
+            "name": company.name,
+            "ticker": primary_ticker,
+            "exchange": company.exchange,
+            "sector": company.sector,
+            "industry": company.industry,
+            "hq": company.hq,
+        },
+        "series": serialise_series(series),
+        "ratios": ratio_results,
+        "brief": brief,
+        "coverage": {
+            "facts": fact_count,
+            "filings": filing_count,
+            "annual_periods": len(series),
+        },
+    }
 
 
 # ---------------------------------------------------------------------------

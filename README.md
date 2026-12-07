@@ -162,7 +162,7 @@ not support Render's 3.14 default).
    <https://console.groq.com/keys> (`SECRET_KEY` is generated automatically).
    On later deploys it lives under **theta-api → Environment**; never commit it.
 4. Click **Apply** — Render creates `theta-db`, `theta-redis`, and `theta-api`,
-   runs all seven Alembic migrations on first boot, and starts the API.
+   runs all Alembic migrations on first boot, and starts the API.
 
 ### What gets deployed
 
@@ -183,6 +183,20 @@ curl https://theta-api.onrender.com/api/v1/ping
 open https://theta-api.onrender.com/docs
 ```
 
+The current live instance is **<https://theta-api-mgz8.onrender.com>**; `/`
+serves the UI and `/docs` the OpenAPI explorer.
+
+### Selected API endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/companies/{id}/fundamentals` | Annual facts, deterministic ratios and a grounded company brief |
+| `GET /api/v1/research/{id}` | Analysis status, agent runs and final verdict |
+| `GET /api/v1/research/{id}/messages` | Full Bull/Bear debate transcript (openings, rebuttals, closings) |
+| `GET /api/v1/research/{id}/claims` | Claim ledger with verification status and evidence |
+| `GET /api/v1/research/{id}/judge` | Independent judge report and score breakdown |
+| `GET /api/v1/theses/{id}/analyses` | Every debate linked to an immutable thesis version |
+
 ### Free-tier caveats
 
 - Web services spin down after ~15 minutes of inactivity and cold start on the
@@ -195,8 +209,9 @@ open https://theta-api.onrender.com/docs
 - The Next.js frontend is served by the same Render web service: `frontend/`
   is exported statically (`output: "export"`) and copied to `backend/static`,
   which FastAPI mounts at `/`. One URL serves both the UI and the API.
-  To rebuild the UI: `cd frontend && npm install && npm run build` then copy
-  `frontend/out` to `backend/static`.
+  To rebuild the UI: `cd frontend && NEXT_EXPORT=1 npm run build` (PowerShell:
+  `$env:NEXT_EXPORT='1'; npm run build`) then copy `frontend/out` to
+  `backend/static`.
 
 ### Manual deployment (without the Blueprint)
 

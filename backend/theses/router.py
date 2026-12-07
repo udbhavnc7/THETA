@@ -28,6 +28,7 @@ from sqlalchemy.orm import selectinload
 
 from companies.models import Company
 from database import get_db
+from research.models import JudgeReport, ResearchAnalysis
 from theses.models import Thesis, ThesisVersion
 from theses.status import is_valid_transition
 
@@ -278,6 +279,81 @@ async def get_thesis(
         _version_payload(versions[-1]) if versions else None
     )
     return payload
+
+
+# ---------------------------------------------------------------------------
+# GET /api/v1/theses/{thesis_id}/analyses
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{thesis_id}/analyses",
+    summary="List research analyses linked to this thesis",
+    description=(
+        "Analyses are linked to a specific immutable thesis version. This "
+        "endpoint returns every linked debate with its judge verdict, score "
+        "and replay cutoff."
+    ),
+)
+async def get_thesis_analyses(
+    thesis_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    thesis = await _get_thesis_or_404(db, thesis_id, with_versions=True)
+    versions = {version.id: version for version in thesis.versions}
+
+    if versions:
+        rows = (
+            await db.execute(
+                select(ResearchAnalysis)
+                .where(ResearchAnalysis.thesis_version_id.in_(list(versions)))
+                .order_by(ResearchAnalysis.created_at.desc())
+            )
+        ).scalars().all()
+    else:
+        rows = []
+
+    analyses: list[dict[str, Any]] = []
+    for analysis in rows:
+        report = (
+            await db.execute(
+                select(JudgeReport)
+                .where(JudgeReport.analysis_id == analysis.id)
+                .order_by(JudgeReport.written_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        assessment = analysis.assessment or {}
+        version = versions.get(analysis.thesis_version_id)
+        analyses.append(
+            {
+                "analysis_id": str(analysis.id),
+                "company_id": str(analysis.company_id),
+                "thesis_version_id": (
+                    str(analysis.thesis_version_id)
+                    if analysis.thesis_version_id
+                    else None
+                ),
+                "thesis_version_number": version.version_number if version else None,
+                "status": analysis.status,
+                "verdict": report.verdict if report else assessment.get("verdict"),
+                "overall_score": (
+                    report.overall_score
+                    if report
+                    else assessment.get("overall_score")
+                ),
+                "as_of": (analysis.debate_config or {}).get("as_of"),
+                "model_version": analysis.model_version,
+                "created_at": _iso(analysis.created_at),
+                "completed_at": _iso(analysis.completed_at),
+            }
+        )
+
+    return {
+        "thesis_id": str(thesis.id),
+        "analyses": analyses,
+        "total": len(analyses),
+    }
 
 
 # ---------------------------------------------------------------------------

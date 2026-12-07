@@ -10,6 +10,8 @@ import {
   AnalysisStatus,
   ClaimEntry,
   ClaimsResponse,
+  DebateMessage,
+  DebateMessagesResponse,
   JudgeReport,
   api,
 } from "../../lib/api"
@@ -56,6 +58,228 @@ function StatusPill({ status }: { status: string }) {
   )
 }
 
+// ---------------------------------------------------------------------------
+// Debate transcript
+// ---------------------------------------------------------------------------
+
+const STAGE_ORDER: [string, string][] = [
+  ["opening", "Opening statements"],
+  ["rebuttal", "Rebuttals"],
+  ["closing", "Closing statements"],
+]
+
+const STAGE_HIDDEN_KEYS = new Set([
+  "agent_type",
+  "stage",
+  "model_version",
+  "prompt_version",
+])
+
+function humanise(key: string): string {
+  return key.replace(/_/g, " ")
+}
+
+function ContentValue({ value }: { value: unknown }) {
+  if (value === null || value === undefined) return null
+
+  if (Array.isArray(value)) {
+    if (value.length === 0) return null
+    return (
+      <ul className="space-y-1.5">
+        {value.map((item, index) => (
+          <li key={index} className="text-[13px] leading-relaxed text-white/60">
+            {typeof item === "object" && item !== null ? (
+              <ContentValue value={item} />
+            ) : (
+              <>
+                <span className="mr-2 text-white/25">·</span>
+                {String(item)}
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    )
+  }
+
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).filter(
+      ([, item]) => item !== null && item !== undefined && item !== "",
+    )
+    if (entries.length === 0) return null
+    const description = (value as Record<string, unknown>).description
+    const rest = entries.filter(([key]) => key !== "description")
+    return (
+      <div className="space-y-1">
+        {typeof description === "string" && description && (
+          <p className="text-[13px] leading-relaxed text-white/60">{description}</p>
+        )}
+        {rest.length > 0 && (
+          <div className="space-y-1">
+            {rest.map(([key, item]) => (
+              <div key={key} className="flex flex-wrap items-baseline gap-2">
+                <span className="mono text-[9px] uppercase tracking-[0.14em] text-white/25">
+                  {humanise(key)}
+                </span>
+                <span className="mono break-words text-[11px] text-white/45">
+                  {typeof item === "object"
+                    ? JSON.stringify(item)
+                    : String(item)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-white/60">
+      {String(value)}
+    </p>
+  )
+}
+
+function DebateMessageCard({
+  message,
+  side,
+}: {
+  message: DebateMessage
+  side: "bull" | "bear"
+}) {
+  const content = message.content ?? {}
+  const entries = Object.entries(content).filter(
+    ([key, value]) =>
+      !STAGE_HIDDEN_KEYS.has(key) &&
+      value !== null &&
+      value !== undefined &&
+      value !== "" &&
+      !(Array.isArray(value) && value.length === 0),
+  )
+
+  return (
+    <article
+      className={`card h-full p-6 ${
+        side === "bull" ? "border-white/25" : "border-dashed border-white/20"
+      }`}
+    >
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`inline-block h-2 w-2 rounded-full ${
+              side === "bull" ? "bg-white" : "border border-white/60"
+            }`}
+          />
+          <p className="mono text-[10px] uppercase tracking-[0.2em] text-white/60">
+            {side} · {message.stage}
+          </p>
+        </div>
+        <span className="mono text-[9px] uppercase tracking-[0.12em] text-white/25">
+          {message.agent_name ?? message.role}
+        </span>
+      </div>
+
+      {entries.length === 0 ? (
+        <p className="text-[13px] text-white/35">No content recorded.</p>
+      ) : (
+        <div className="space-y-4">
+          {entries.map(([key, value]) => (
+            <div key={key}>
+              <p className="eyebrow mb-1.5">{humanise(key)}</p>
+              <ContentValue value={value} />
+            </div>
+          ))}
+        </div>
+      )}
+    </article>
+  )
+}
+
+function DebateTranscript({
+  messages,
+  active,
+}: {
+  messages: DebateMessage[] | null
+  active: boolean
+}) {
+  const grouped = useMemo(() => {
+    const result: Record<string, DebateMessage[]> = {}
+    for (const message of messages ?? []) {
+      const stage = message.stage || "statement"
+      result[stage] = result[stage] ?? []
+      result[stage].push(message)
+    }
+    return result
+  }, [messages])
+
+  const orderedStages = useMemo(() => {
+    const known = STAGE_ORDER.filter(([stage]) => grouped[stage]?.length)
+    const extra = Object.keys(grouped).filter(
+      (stage) => !STAGE_ORDER.some(([knownStage]) => knownStage === stage),
+    )
+    return [...known, ...extra.map((stage) => [stage, humanise(stage)] as [string, string])]
+  }, [grouped])
+
+  return (
+    <section className="mt-12">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="display text-2xl">Debate transcript</h2>
+          <p className="mt-2 text-sm text-white/40">
+            Every opening, rebuttal and closing exactly as the agents argued it.
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          {active && (
+            <span className="mono animate-pulse text-[10px] uppercase tracking-[0.16em] text-white/35">
+              live
+            </span>
+          )}
+          <span className="tag">{messages?.length ?? 0} messages</span>
+        </div>
+      </div>
+
+      {!messages && <div className="shimmer h-40 rounded-xl" />}
+      {messages && messages.length === 0 && (
+        <p className="text-sm text-white/45">
+          The transcript is written as each stage completes.
+        </p>
+      )}
+
+      <div className="space-y-10">
+        {orderedStages.map(([stage, label]) => {
+          const stageMessages = grouped[stage] ?? []
+          const bulls = stageMessages.filter((message) => message.agent_type === "bull")
+          const bears = stageMessages.filter((message) => message.agent_type !== "bull")
+          return (
+            <div key={stage}>
+              <div className="mb-3 flex items-center gap-3">
+                <p className="mono text-[10px] uppercase tracking-[0.22em] text-white/40">
+                  {label}
+                </p>
+                <span className="hairline flex-1" />
+              </div>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="space-y-4">
+                  {bulls.map((message) => (
+                    <DebateMessageCard key={message.id} message={message} side="bull" />
+                  ))}
+                </div>
+                <div className="space-y-4">
+                  {bears.map((message) => (
+                    <DebateMessageCard key={message.id} message={message} side="bear" />
+                  ))}
+                </div>
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 function DebateContent() {
   const searchParams = useSearchParams()
   const analysisId = searchParams.get("id")
@@ -63,6 +287,7 @@ function DebateContent() {
   const [analysis, setAnalysis] = useState<AnalysisStatus | null>(null)
   const [judge, setJudge] = useState<JudgeReport | null>(null)
   const [claims, setClaims] = useState<ClaimEntry[] | null>(null)
+  const [messages, setMessages] = useState<DebateMessage[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [transport, setTransport] = useState<"stream" | "poll" | null>(null)
 
@@ -178,6 +403,31 @@ function DebateContent() {
       cancelled = true
     }
   }, [analysisId, analysis?.status])
+
+  useEffect(() => {
+    if (!analysisId) return
+    let cancelled = false
+    const loadMessages = () => {
+      api<DebateMessagesResponse>(`/api/v1/research/${analysisId}/messages`)
+        .then((data) => {
+          if (!cancelled) setMessages(data.messages)
+        })
+        .catch(() => {
+          if (!cancelled) setMessages((current) => current ?? [])
+        })
+    }
+    loadMessages()
+    if (!analysis || !ACTIVE_STATUSES.has(analysis.status)) {
+      return () => {
+        cancelled = true
+      }
+    }
+    const interval = setInterval(loadMessages, 4000)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [analysisId, analysis?.status, analysis?.debate_message_count])
 
   const finished = useMemo(
     () => analysis?.status === "completed" || analysis?.status === "failed",
@@ -372,6 +622,12 @@ function DebateContent() {
               </p>
             )
           )}
+
+          {/* Debate transcript */}
+          <DebateTranscript
+            messages={messages}
+            active={Boolean(analysis && !finished)}
+          />
 
           {/* Claim ledger */}
           <section className="mt-12">

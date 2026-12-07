@@ -85,26 +85,14 @@ def canonical_metric_key(metric_name: str) -> str:
 
 
 def _facts_to_calculator_inputs(facts_rows: list[FinancialFact]) -> dict[str, Any]:
-    """Return the dict expected by ``financial_engine.calculator.compute_all``."""
-    from financial_engine.calculator import FactInput, REQUIRED_KEYS
+    """Return the dict expected by ``financial_engine.calculator.compute_all``.
 
-    facts_dict: dict[str, Any] = {}
-    for fact in facts_rows:
-        key = canonical_metric_key(fact.metric_name)
-        if key in facts_dict:
-            continue  # first occurrence is the most recent (query is sorted)
-        facts_dict[key] = FactInput(
-            fact_id=fact.id,
-            metric_name=fact.metric_name,
-            value=fact.value,
-            unit=fact.unit,
-            period_start=fact.period_start,
-            period_end=fact.period_end,
-            restated=fact.restated,
-        )
-    for key in REQUIRED_KEYS:
-        facts_dict.setdefault(key, None)
-    return facts_dict
+    Delegates to the shared, auditable selector so the API, snapshots and
+    debate pipeline all use the same annual-period and tag-priority rules.
+    """
+    from financial_data.fact_selection import calculator_inputs
+
+    return calculator_inputs(facts_rows)
 
 
 # ---------------------------------------------------------------------------

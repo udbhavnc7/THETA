@@ -186,6 +186,110 @@ export type CalculationResult = {
   input_fact_ids: string[] | null
 }
 
+export type FundamentalPeriod = {
+  period_end: string
+  fiscal_year: number
+  revenue: number | null
+  gross_profit: number | null
+  cogs: number | null
+  operating_income: number | null
+  net_income: number | null
+  eps: number | null
+  operating_cash_flow: number | null
+  capex: number | null
+  free_cash_flow: number | null
+  equity: number | null
+  total_debt: number | null
+  cash: number | null
+  gross_margin: number | null
+  operating_margin: number | null
+  net_margin: number | null
+  fcf_margin: number | null
+  debt_to_equity: number | null
+  revenue_growth: number | null
+  unit: string
+}
+
+export type BriefObservation = {
+  label: string
+  display: string
+  detail: string
+  direction: "positive" | "negative" | "neutral"
+  value: number | null
+  evidence: string | null
+}
+
+export type CompanyBrief = {
+  headline: string
+  observations: BriefObservation[]
+  watchpoints: string[]
+  coverage: {
+    annual_periods: number
+    latest_period_end: string | null
+    facts: number
+    filings: number
+  }
+  unavailable_ratios: {
+    formula_id: string
+    metric_name: string
+    reason: string
+  }[]
+  disclaimer: string
+}
+
+export type FundamentalsResponse = {
+  company: {
+    id: string
+    cik: string
+    name: string
+    ticker: string | null
+    exchange: string | null
+    sector: string | null
+    industry: string | null
+    hq: string | null
+  }
+  series: FundamentalPeriod[]
+  ratios: CalculationResult[]
+  brief: CompanyBrief
+  coverage: {
+    facts: number
+    filings: number
+    annual_periods: number
+  }
+}
+
+export type DebateMessage = {
+  id: string
+  stage: "opening" | "rebuttal" | "closing" | string
+  round_index: number
+  agent_type: "bull" | "bear" | string
+  agent_name: string | null
+  role: string
+  content: Record<string, unknown>
+  created_at: string | null
+}
+
+export type DebateMessagesResponse = {
+  analysis_id: string
+  messages: DebateMessage[]
+  total: number
+  stage_counts: Record<string, number>
+}
+
+export type ThesisAnalysis = {
+  analysis_id: string
+  company_id: string
+  thesis_version_id: string | null
+  thesis_version_number: number | null
+  status: string
+  verdict: string | null
+  overall_score: number | null
+  as_of: string | null
+  model_version: string
+  created_at: string | null
+  completed_at: string | null
+}
+
 export type ClaimEvidence = {
   accession_number: string | null
   filing_id: string | null
