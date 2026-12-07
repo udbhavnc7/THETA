@@ -13,7 +13,7 @@ set -euo pipefail
 echo "==> Applying database migrations (alembic upgrade head)"
 alembic upgrade head
 
-if [ "${RUN_CELERY_WORKER:-0}" = "1" ]; then
+if [ "${RUN_CELERY_WORKER:-1}" != "0" ]; then
   echo "==> Starting Celery worker in the background"
   # Keep the worker alive across crashes; the free tier kills and restarts
   # containers aggressively, and a dead worker would silently strand queued
