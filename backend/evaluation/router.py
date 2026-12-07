@@ -118,6 +118,34 @@ async def create_evaluation_scenario(
 # ---------------------------------------------------------------------------
 
 
+@router.get("/scenarios", summary="List evaluation scenarios")
+async def list_evaluation_scenarios(
+    db: AsyncSession = Depends(get_db),
+    active_only: bool = False,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict:
+    stmt = select(EvaluationScenario).order_by(EvaluationScenario.created_at.desc())
+    if active_only:
+        stmt = stmt.where(EvaluationScenario.is_active.is_(True))
+    scenarios = (
+        await db.execute(stmt.offset(max(0, offset)).limit(min(200, max(1, limit))))
+    ).scalars().all()
+
+    payload = [
+        {
+            "id": str(scenario.id),
+            "name": scenario.name,
+            "description": scenario.description,
+            "config": scenario.config_json,
+            "is_active": scenario.is_active,
+            "created_at": scenario.created_at,
+        }
+        for scenario in scenarios
+    ]
+    return {"scenarios": payload, "total": len(payload)}
+
+
 @router.post(
     "/scenarios/{scenario_id}/run",
     summary="Execute an evaluation replay scenario",
