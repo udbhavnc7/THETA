@@ -40,6 +40,12 @@ const ENTRIES = [
     title: "Theses",
     body: "Versioned, append-only investment theses with assumptions, catalysts and invalidation history.",
   },
+  {
+    href: "/dashboard",
+    kicker: "Entry 03",
+    title: "Dashboard",
+    body: "Recent research, active theses and alerts in one monochrome control surface.",
+  },
 ]
 
 export default function Home() {
@@ -104,7 +110,7 @@ export default function Home() {
       {/* Entries */}
       <section className="shell pb-28">
         <div className="hairline mb-12" />
-        <div className="grid gap-5 md:grid-cols-2">
+        <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
           {ENTRIES.map((entry) => (
             <Link key={entry.href} href={entry.href} className="card card-glow group p-8">
               <div className="flex items-center justify-between">

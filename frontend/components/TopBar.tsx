@@ -1,11 +1,12 @@
 import Link from "next/link"
 
 const LINKS = [
+  { href: "/dashboard", label: "Dashboard" },
   { href: "/discover", label: "Discover" },
   { href: "/theses", label: "Theses" },
   { href: "/watchlists", label: "Monitor" },
   { href: "/evaluation", label: "Evaluate" },
-  { href: "/auth", label: "Account" },
+  { href: "/settings", label: "Settings" },
 ]
 
 export default function TopBar() {

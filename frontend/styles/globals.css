@@ -533,13 +533,15 @@ a {
   transition:
     border-color 250ms,
     transform 250ms,
-    background 250ms;
+    background 250ms,
+    box-shadow 250ms;
 }
 
 .card:hover {
   border-color: var(--line-strong);
   transform: translateY(-2px);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02));
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
 }
 
 .card-glow::after {
@@ -557,40 +559,209 @@ a {
   pointer-events: none;
 }
 
+/* HUD corner brackets */
+.corners {
+  position: relative;
+}
+
+.corners::before,
+.corners::after {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-color: rgba(255, 255, 255, 0.45);
+  border-style: solid;
+  pointer-events: none;
+  transition: border-color 250ms, width 250ms, height 250ms;
+}
+
+.corners::before {
+  top: -1px;
+  left: -1px;
+  border-width: 1px 0 0 1px;
+}
+
+.corners::after {
+  bottom: -1px;
+  right: -1px;
+  border-width: 0 1px 1px 0;
+}
+
+.corners:hover::before,
+.corners:hover::after {
+  width: 26px;
+  height: 26px;
+  border-color: rgba(255, 255, 255, 0.85);
+}
+
+/* Technical grid background */
+.grid-overlay {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 80% 70% at 50% 0%, #000 20%, transparent 80%);
+}
+
+/* Thin animated scan line */
+.scanline {
+  position: relative;
+  overflow: hidden;
+}
+
+.scanline::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  animation: scan 7s linear infinite;
+}
+
+@keyframes scan {
+  0% {
+    top: -2%;
+  }
+  100% {
+    top: 102%;
+  }
+}
+
+/* Live status dot */
+.status-dot {
+  position: relative;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #fff;
+}
+
+.status-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  animation: pulse-ring 2.4s ease-out infinite;
+}
+
+@keyframes pulse-ring {
+  0% {
+    transform: scale(0.5);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+
+/* Ticker strip */
+.ticker {
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.ticker-track {
+  display: flex;
+  gap: 3rem;
+  width: max-content;
+  padding: 10px 0;
+  font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.28em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.35);
+  animation: ticker 40s linear infinite;
+}
+
+@keyframes ticker {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
 .btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 12px 22px;
-  font-size: 11px;
-  letter-spacing: 0.24em;
+  padding: 13px 26px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.28em;
   text-transform: uppercase;
-  border-radius: 999px;
+  clip-path: polygon(
+    10px 0,
+    100% 0,
+    100% calc(100% - 10px),
+    calc(100% - 10px) 100%,
+    0 100%,
+    0 10px
+  );
   transition: all 220ms;
   cursor: pointer;
+  overflow: hidden;
+}
+
+.btn::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: translateX(-160%) skewX(-18deg);
+  transition: transform 650ms ease;
+  pointer-events: none;
+}
+
+.btn:hover::after {
+  transform: translateX(320%) skewX(-18deg);
 }
 
 .btn-solid {
   background: #fff;
   color: #000;
-  border: 1px solid #fff;
+  border: 0;
+}
+
+.btn-solid::after {
+  background: linear-gradient(90deg, transparent, rgba(0, 0, 0, 0.18), transparent);
 }
 
 .btn-solid:hover {
-  background: #d7d7d5;
-  border-color: #d7d7d5;
+  background: #e4e4e2;
+  box-shadow: 0 0 24px rgba(255, 255, 255, 0.35);
 }
 
 .btn-ghost {
-  background: transparent;
   color: var(--paper);
-  border: 1px solid var(--line-strong);
+  border: 1px solid transparent;
+  background:
+    linear-gradient(#070708, #070708) padding-box,
+    linear-gradient(120deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.1)) border-box;
 }
 
 .btn-ghost:hover {
-  border-color: #fff;
-  background: rgba(255, 255, 255, 0.06);
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.08)) padding-box,
+    linear-gradient(120deg, #fff, rgba(255, 255, 255, 0.35)) border-box;
+  box-shadow: 0 0 22px rgba(255, 255, 255, 0.15);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 .field {

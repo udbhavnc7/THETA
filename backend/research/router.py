@@ -220,6 +220,63 @@ async def create_research_analysis(
 
 
 # ---------------------------------------------------------------------------
+# GET /api/v1/research  (list)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/", summary="List research analyses")
+async def list_research_analyses(
+    company_id: Optional[uuid.UUID] = None,
+    status: Optional[str] = None,
+    limit: int = 25,
+    offset: int = 0,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return analyses newest-first with their latest judge verdict."""
+    stmt = select(ResearchAnalysis).order_by(ResearchAnalysis.created_at.desc())
+    if company_id:
+        stmt = stmt.where(ResearchAnalysis.company_id == company_id)
+    if status:
+        stmt = stmt.where(ResearchAnalysis.status == status)
+
+    analyses = (
+        await db.execute(stmt.offset(max(0, offset)).limit(min(100, max(1, limit))))
+    ).scalars().all()
+
+    items: list[dict[str, Any]] = []
+    for analysis in analyses:
+        report = (
+            await db.execute(
+                select(JudgeReport)
+                .where(JudgeReport.analysis_id == analysis.id)
+                .order_by(JudgeReport.written_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        assessment = analysis.assessment or {}
+        company = analysis.company
+        items.append(
+            {
+                "analysis_id": str(analysis.id),
+                "company_id": str(analysis.company_id),
+                "company_name": company.name if company else None,
+                "cik": company.cik if company else None,
+                "status": analysis.status,
+                "model_version": analysis.model_version,
+                "verdict": report.verdict if report else assessment.get("verdict"),
+                "overall_score": (
+                    report.overall_score if report else assessment.get("overall_score")
+                ),
+                "error_message": analysis.error_message,
+                "created_at": _iso(analysis.created_at),
+                "completed_at": _iso(analysis.completed_at),
+            }
+        )
+
+    return {"analyses": items, "total": len(items)}
+
+
+# ---------------------------------------------------------------------------
 # GET /api/v1/research/{id}
 # ---------------------------------------------------------------------------
 
