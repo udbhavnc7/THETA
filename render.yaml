@@ -79,5 +79,3 @@ services:
         value: "false"
       - key: ENABLE_DOCS
         value: "true"
-      - key: RUN_CELERY_WORKER
-        value: "1"

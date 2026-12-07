@@ -206,8 +206,9 @@ serves the UI and `/docs` the OpenAPI explorer.
 - Free Postgres instances expire **30 days** after creation; upgrade or take a
   backup before then.
 - Render does not offer free standalone background workers, so `start.sh` runs
-  the Celery worker inside the web service (`RUN_CELERY_WORKER=1`). On a paid
-  plan you can split it into a dedicated `type: worker` service.
+  the Celery worker inside the web service. Set `DISABLE_CELERY_WORKER=1` only
+  if you deliberately want queue-only mode. On a paid plan you can split the
+  worker into a dedicated `type: worker` service.
 - API endpoints ping for a live worker before queueing; ingestion and debates
   fall back to in-process execution when no worker answers, so the free tier
   stays functional even if the worker is restarting.
@@ -231,7 +232,7 @@ serves the UI and `/docs` the OpenAPI explorer.
    `REDIS_URL` from the Render resources, plus `GROQ_API_KEY` (and
    `LLM_PROVIDER=groq`, `GROQ_MODEL=llama-3.3-70b-versatile`),
    `SECRET_KEY`, `EDGAR_USER_AGENT`, `CORS_ORIGINS`, `ENVIRONMENT=production`,
-   `DEBUG=false`, `ENABLE_DOCS=true`, `RUN_CELERY_WORKER=1`). `DATABASE_URL` may
+   `DEBUG=false`, `ENABLE_DOCS=true`). `DATABASE_URL` may
    use Render's standard `postgresql://` scheme; the app automatically adds the
    `asyncpg` driver.
 

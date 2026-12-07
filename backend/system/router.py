@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import re
 import time
 from typing import Any
 
@@ -65,6 +67,41 @@ async def _check_celery() -> dict[str, Any]:
         }
 
 
+def _worker_log_tail(limit: int = 5) -> list[str]:
+    """Return redacted error lines from the background worker log.
+
+    ``start.sh`` tees worker output to /tmp.  Surfacing only the last few
+    error-shaped lines keeps the public health endpoint useful for debugging
+    without dumping environment details.
+    """
+    try:
+        with open(
+            "/tmp/theta-worker.log", "r", encoding="utf-8", errors="replace"
+        ) as handle:
+            lines = handle.readlines()[-400:]
+    except OSError:
+        return []
+
+    markers = (
+        "error",
+        "traceback",
+        "importerror",
+        "modulenotfound",
+        "versionmismatch",
+        "operationalerror",
+        "exited",
+    )
+    interesting: list[str] = []
+    for raw in lines:
+        line = raw.strip()
+        if not any(marker in line.lower() for marker in markers):
+            continue
+        line = re.sub(r"://[^@\s]+@", "://***@", line)
+        line = re.sub(r"(gsk_|sk-)[A-Za-z0-9_-]+", "***", line)
+        interesting.append(line[:400])
+    return interesting[-limit:]
+
+
 @router.get("/health", summary="Comprehensive system health")
 async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Return the health of every dependency the API relies on."""
@@ -90,6 +127,11 @@ async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         "environment": settings.ENVIRONMENT,
         "dependencies": dependencies,
         "celery": celery_status,
+        "runtime": {
+            "start_script": bool(os.environ.get("THETA_START_SCRIPT")),
+            "worker_disabled": os.environ.get("DISABLE_CELERY_WORKER") == "1",
+            "worker_log": _worker_log_tail(),
+        },
         "llm_provider": settings.LLM_PROVIDER,
         "edgar_user_agent_configured": bool(settings.EDGAR_USER_AGENT),
         "timestamp": int(time.time()),
