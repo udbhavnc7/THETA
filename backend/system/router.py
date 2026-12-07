@@ -102,6 +102,96 @@ def _worker_log_tail(limit: int = 5) -> list[str]:
     return interesting[-limit:]
 
 
+_LLM_MODEL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+@router.get(
+    "/llm/models",
+    summary="List models available to the configured LLM provider",
+)
+async def list_llm_models() -> dict[str, Any]:
+    """Return the provider's live model catalog for the configured API key."""
+    from agents.claude_client import default_model_for_provider, resolve_provider
+
+    provider = resolve_provider()
+    configured = default_model_for_provider(provider)
+
+    if provider == "mock":
+        return {
+            "provider": provider,
+            "configured_model": configured,
+            "models": ["mock-v1"],
+        }
+    if provider == "anthropic":
+        return {
+            "provider": provider,
+            "configured_model": configured,
+            "models": [configured],
+            "note": "Anthropic does not expose an OpenAI-compatible model list.",
+        }
+
+    if provider == "groq":
+        url = f"{settings.GROQ_BASE_URL.rstrip('/')}/models"
+        api_key = settings.GROQ_API_KEY
+    elif provider == "gemini":
+        url = f"{settings.GEMINI_BASE_URL.rstrip('/')}/models"
+        api_key = settings.GEMINI_API_KEY
+    else:
+        return {
+            "provider": provider,
+            "configured_model": configured,
+            "models": [],
+            "error": f"Unsupported provider {provider!r}",
+        }
+
+    if not api_key:
+        return {
+            "provider": provider,
+            "configured_model": configured,
+            "models": [],
+            "error": "API key is not configured",
+        }
+
+    cache_key = f"{provider}:{configured}"
+    cached = _LLM_MODEL_CACHE.get(cache_key)
+    if cached and time.time() - cached[0] < 300:
+        return cached[1]
+
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.get(
+                url,
+                headers={"Authorization": f"Bearer {api_key}"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not raise
+        logger.warning("Could not list %s models: %s", provider, exc)
+        return {
+            "provider": provider,
+            "configured_model": configured,
+            "models": [],
+            "error": f"{type(exc).__name__}: {exc}"[:400],
+        }
+
+    models = sorted(
+        {
+            str(item["id"])
+            for item in payload.get("data", [])
+            if isinstance(item, dict) and item.get("id")
+        }
+    )
+    result = {
+        "provider": provider,
+        "configured_model": configured,
+        "models": models,
+    }
+    _LLM_MODEL_CACHE[cache_key] = (time.time(), result)
+    return result
+
+
 @router.get("/health", summary="Comprehensive system health")
 async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Return the health of every dependency the API relies on."""

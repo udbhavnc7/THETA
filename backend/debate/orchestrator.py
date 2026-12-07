@@ -33,7 +33,7 @@ from agents.claim_extractor import (
     claim_to_dict,
     collect_claim_seeds,
 )
-from agents.claude_client import LLMClient
+from agents.claude_client import LLMClient, normalize_model_name, resolve_provider
 from agents.debate_turns import run_closing, run_rebuttal
 from agents.schemas import ClaimStatus
 from database import get_sync_db
@@ -371,6 +371,18 @@ def _prepare_context(analysis_id: uuid.UUID) -> Optional[DebateContext]:
             )
 
         profile = snapshot.company_profile_json or {}
+        normalized_model = normalize_model_name(
+            resolve_provider(), analysis.model_version
+        )
+        if normalized_model != analysis.model_version:
+            logger.info(
+                "Upgrading analysis %s model from %s to %s",
+                analysis_id,
+                analysis.model_version,
+                normalized_model,
+            )
+            analysis.model_version = normalized_model
+
         context = DebateContext(
             analysis_id=analysis.id,
             company_id=analysis.company_id,
@@ -378,7 +390,7 @@ def _prepare_context(analysis_id: uuid.UUID) -> Optional[DebateContext]:
             company_name=str(profile.get("name") or "Unknown company"),
             ticker=str(profile.get("ticker") or ""),
             cik=str(profile.get("cik") or ""),
-            model_version=analysis.model_version,
+            model_version=normalized_model,
             prompt_version=analysis.prompt_version,
             data_version=snapshot.data_version,
             financial_facts_text=format_financial_facts(

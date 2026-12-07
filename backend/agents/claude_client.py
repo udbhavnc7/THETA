@@ -34,6 +34,25 @@ GEMINI_CHAT_PATH = "/chat/completions"
 GROQ_CHAT_PATH = "/chat/completions"
 ANTHROPIC_API_URL = "https://api.anthropic.com/v1/messages"
 
+# Groq retired the Llama 3.3 family for developer-tier keys.  Alias the old
+# IDs so existing deployments keep working after upgrading the client.
+_GROQ_MODEL_ALIASES = {
+    "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+    "llama3-70b-8192": "openai/gpt-oss-120b",
+    "llama3-8b-8192": "llama-3.1-8b-instant",
+}
+_GROQ_FALLBACK_MODELS = (
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
+    "qwen/qwen3.8-27b",
+)
+
+# Process-local override set after a provider reports that the configured
+# model is unavailable; later calls reuse the working model without probing
+# the catalog again.
+_RUNTIME_MODEL_OVERRIDES: dict[str, str] = {}
+
 # Retry delays: 1 s, 2 s, 4 s…
 BASE_BACKOFF_SECONDS = 1.0
 
@@ -62,12 +81,21 @@ def resolve_provider(provider: str | None = None) -> str:
 
 def default_model_for_provider(provider: str) -> str:
     if provider == "groq":
-        return settings.GROQ_MODEL
+        return _RUNTIME_MODEL_OVERRIDES.get("groq") or normalize_model_name(
+            "groq", settings.GROQ_MODEL
+        )
     if provider == "gemini":
         return settings.GEMINI_MODEL
     if provider == "anthropic":
         return settings.ANTHROPIC_MODEL
     return "mock-v1"
+
+
+def normalize_model_name(provider: str, model: str) -> str:
+    """Map retired provider model IDs to current equivalents."""
+    if provider == "groq":
+        return _GROQ_MODEL_ALIASES.get(model, model)
+    return model
 
 
 def _backoff_delay(attempt: int) -> float:
@@ -172,7 +200,10 @@ class LLMClient:
         max_retries: int | None = None,
     ) -> None:
         self.provider = resolve_provider(provider)
-        self.model = model or default_model_for_provider(self.provider)
+        self.model = normalize_model_name(
+            self.provider,
+            model or default_model_for_provider(self.provider),
+        )
         self.timeout = timeout or settings.LLM_TIMEOUT_SECONDS
         self.max_retries = max_retries or settings.LLM_MAX_RETRIES
 
@@ -285,6 +316,47 @@ class LLMClient:
             f"{self.provider} API request failed after {self.max_retries} attempts"
         ) from last_error
 
+    async def _list_groq_models(self) -> list[str]:
+        """Return model IDs available to the configured Groq key."""
+        base = settings.GROQ_BASE_URL.rstrip("/")
+        client = await self._get_http()
+        response = await client.get(
+            f"{base}/models",
+            headers={"Authorization": f"Bearer {self.api_key}"},
+        )
+        response.raise_for_status()
+        data = response.json()
+        return [
+            str(item["id"])
+            for item in data.get("data", [])
+            if isinstance(item, dict) and item.get("id")
+        ]
+
+    async def _resolve_groq_model(self, current: str) -> str | None:
+        """Choose an accessible Groq model after a model_not_found response."""
+        try:
+            available = await self._list_groq_models()
+        except Exception as exc:  # noqa: BLE001 - fall back to static candidates
+            logger.warning("Could not list Groq models: %s", exc)
+            available = []
+
+        candidates = [name for name in _GROQ_FALLBACK_MODELS if name != current]
+        if available:
+            available_lower = {name.lower(): name for name in available}
+            for candidate in candidates:
+                if candidate.lower() in available_lower:
+                    return available_lower[candidate.lower()]
+            for name in available:
+                lowered = name.lower()
+                if any(
+                    skip in lowered
+                    for skip in ("whisper", "guard", "orpheus", "tts", "speech")
+                ):
+                    continue
+                return name
+            return None
+        return candidates[0] if candidates else None
+
     async def _call_groq(
         self,
         *,
@@ -293,6 +365,7 @@ class LLMClient:
         model: str,
         max_tokens: int,
         temperature: float,
+        fallback_attempted: bool = False,
     ) -> str:
         base = settings.GROQ_BASE_URL.rstrip("/")
         url = f"{base}{GROQ_CHAT_PATH}"
@@ -304,8 +377,8 @@ class LLMClient:
             ],
             "temperature": temperature,
             "max_tokens": max_tokens,
-            # Groq honours OpenAI-style JSON mode on Llama models; every
-            # agent prompt already demands a bare JSON object, and
+            # Groq honours OpenAI-style JSON mode on GPT-OSS and Llama models;
+            # every agent prompt already demands a bare JSON object, and
             # _extract_json_object still tolerates prose/fences if a model
             # ignores this.
             "response_format": {"type": "json_object"},
@@ -314,7 +387,33 @@ class LLMClient:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        data = await self._post_with_retries(url, headers=headers, payload=payload)
+        try:
+            data = await self._post_with_retries(url, headers=headers, payload=payload)
+        except RuntimeError as exc:
+            message = str(exc)
+            model_missing = (
+                "model_not_found" in message
+                or "does not exist" in message
+                or "HTTP 404" in message
+            )
+            if fallback_attempted or not model_missing:
+                raise
+            fallback = await self._resolve_groq_model(model)
+            if not fallback:
+                raise
+            logger.warning(
+                "Groq model %s is unavailable; retrying with %s", model, fallback
+            )
+            _RUNTIME_MODEL_OVERRIDES["groq"] = fallback
+            self.model = fallback
+            return await self._call_groq(
+                system=system,
+                user=user,
+                model=fallback,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                fallback_attempted=True,
+            )
         try:
             return data["choices"][0]["message"]["content"] or ""
         except (KeyError, IndexError, TypeError) as exc:
@@ -415,6 +514,8 @@ class LLMClient:
             }
 
         selected_model = model or self.model
+        if self.provider == "groq":
+            selected_model = _RUNTIME_MODEL_OVERRIDES.get("groq", selected_model)
         output_tokens = max_tokens or settings.LLM_MAX_OUTPUT_TOKENS
 
         if self.provider == "groq":

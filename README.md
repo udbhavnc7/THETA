@@ -52,7 +52,7 @@ THETA is an evidence-first research platform for self-directed investors and ind
 | Database | PostgreSQL 16 (asyncpg driver) |
 | Migrations | Alembic |
 | Task queue | Celery 5 + Redis |
-| AI provider | Groq (llama-3.3-70b-versatile, free tier) |
+| AI provider | Groq (openai/gpt-oss-120b, free tier) |
 | Financial data | SEC EDGAR REST API + XBRL |
 | Auth | JWT (access + refresh) · bcrypt passwords |
 | Styling | Tailwind CSS + shadcn/ui |
@@ -103,7 +103,7 @@ Open `.env` and fill in the required values:
 | `REDIS_URL` | Redis connection string |
 | `GROQ_API_KEY` | Your Groq API key (free, from https://console.groq.com/keys) — paste it into the repo-root `.env` locally, or into Render's `GROQ_API_KEY` env var in production. Never commit it |
 | `LLM_PROVIDER` | `groq` (default), `auto`, `gemini`, `anthropic`, or `mock` |
-| `GROQ_MODEL` | Optional model override, default `llama-3.3-70b-versatile` |
+| `GROQ_MODEL` | Optional model override, default `openai/gpt-oss-120b` |
 | `SECRET_KEY` | Random 32-byte hex string for JWT signing |
 | `EDGAR_USER_AGENT` | Identifies your app to SEC EDGAR (required by SEC policy) |
 | `CORS_ORIGINS` | Comma-separated allowed origins for the API |
@@ -230,7 +230,7 @@ serves the UI and `/docs` the OpenAPI explorer.
    - Health check path: `/health`
 3. Set the environment variables listed in `.env.example` (`DATABASE_URL` and
    `REDIS_URL` from the Render resources, plus `GROQ_API_KEY` (and
-   `LLM_PROVIDER=groq`, `GROQ_MODEL=llama-3.3-70b-versatile`),
+   `LLM_PROVIDER=groq`, `GROQ_MODEL=openai/gpt-oss-120b`),
    `SECRET_KEY`, `EDGAR_USER_AGENT`, `CORS_ORIGINS`, `ENVIRONMENT=production`,
    `DEBUG=false`, `ENABLE_DOCS=true`). `DATABASE_URL` may
    use Render's standard `postgresql://` scheme; the app automatically adds the
