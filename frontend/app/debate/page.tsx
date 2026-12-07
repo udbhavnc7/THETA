@@ -5,40 +5,115 @@ import { useSearchParams } from "next/navigation"
 import { Suspense, useEffect, useState } from "react"
 
 import TopBar from "../../components/TopBar"
-import { AnalysisStatus, api } from "../../lib/api"
+import { API_BASE, AnalysisStatus, api } from "../../lib/api"
 
 const ACTIVE_STATUSES = new Set(["queued", "running", "draft", "pending"])
+
+type StreamEvent = {
+  type: "status" | "complete" | "error"
+  analysis_id: string
+  status: string
+  claim_count: number
+  verdict: string | null
+  overall_score: number | null
+  error_message: string | null
+}
 
 function DebateContent() {
   const searchParams = useSearchParams()
   const analysisId = searchParams.get("id")
   const [analysis, setAnalysis] = useState<AnalysisStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [transport, setTransport] = useState<"stream" | "poll" | null>(null)
 
   useEffect(() => {
     if (!analysisId) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let source: EventSource | undefined
     let cancelled = false
+    let polling = false
 
-    async function poll() {
+    async function fetchFull(): Promise<AnalysisStatus | null> {
       try {
         const data = await api<AnalysisStatus>(`/api/v1/research/${analysisId}`)
-        if (cancelled) return
-        setAnalysis(data)
-        setError(null)
-        if (ACTIVE_STATUSES.has(data.status)) {
-          timer = setTimeout(poll, 4000)
+        if (!cancelled) {
+          setAnalysis(data)
+          setError(null)
         }
+        return data
       } catch (err) {
-        if (cancelled) return
-        setError(err instanceof Error ? err.message : "Failed to load analysis")
-        timer = setTimeout(poll, 6000)
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load analysis")
+        }
+        return null
       }
     }
 
-    poll()
+    function startPolling() {
+      if (polling || cancelled) return
+      polling = true
+      setTransport("poll")
+
+      const poll = async () => {
+        const data = await fetchFull()
+        if (cancelled) return
+        if (data && ACTIVE_STATUSES.has(data.status)) {
+          timer = setTimeout(poll, 4000)
+        }
+      }
+      poll()
+    }
+
+    function startStream() {
+      try {
+        source = new EventSource(
+          `${API_BASE}/api/v1/research/${analysisId}/stream`,
+        )
+      } catch {
+        startPolling()
+        return
+      }
+      setTransport("stream")
+
+      source.onmessage = (event) => {
+        let payload: StreamEvent
+        try {
+          payload = JSON.parse(event.data) as StreamEvent
+        } catch {
+          return
+        }
+        setAnalysis((previous) =>
+          previous
+            ? {
+                ...previous,
+                status: payload.status ?? previous.status,
+                claim_count: payload.claim_count ?? previous.claim_count,
+                verdict: payload.verdict ?? previous.verdict,
+                overall_score: payload.overall_score ?? previous.overall_score,
+                error_message: payload.error_message ?? previous.error_message,
+              }
+            : previous,
+        )
+        if (payload.type === "complete" || payload.type === "error") {
+          source?.close()
+          fetchFull()
+        }
+      }
+
+      source.onerror = () => {
+        source?.close()
+        if (!polling) startPolling()
+      }
+    }
+
+    fetchFull().then((data) => {
+      if (cancelled || !data || !ACTIVE_STATUSES.has(data.status)) return
+      startStream()
+    })
+
     return () => {
       cancelled = true
+      source?.close()
       if (timer) clearTimeout(timer)
     }
   }, [analysisId])
@@ -59,7 +134,9 @@ function DebateContent() {
         <p className="eyebrow">Research committee</p>
         {analysis && <span className="tag">{analysis.status}</span>}
         {!finished && analysis && (
-          <span className="mono animate-pulse text-[10px] text-white/35">live</span>
+          <span className="mono animate-pulse text-[10px] text-white/35">
+            live{transport ? ` · ${transport === "stream" ? "sse" : "poll"}` : ""}
+          </span>
         )}
       </div>
       <h1 className="display mt-3 text-4xl sm:text-6xl">AI debate</h1>

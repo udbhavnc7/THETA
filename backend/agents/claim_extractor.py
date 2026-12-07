@@ -261,6 +261,9 @@ def _collect_claim_seeds(
             seeds.append(seed)
 
     # ── Rebuttals and closings ──────────────────────────────────────────
+    # claim_id must stay unique within the ledger even if two turns share the
+    # same side/stage (their per-entry index restarts at 0).
+    used_ids: set[str] = {seed["claim_id"] for seed in seeds}
     for entry in debate_statements or []:
         if not isinstance(entry, dict):
             continue
@@ -269,8 +272,15 @@ def _collect_claim_seeds(
         position = str(entry.get("position") or "neutral")
         statements = entry.get("statements") or []
         for index, item in enumerate(_iterate_items(statements)):
+            base_id = f"c_{side}_{stage}_{index:03d}"
+            claim_id = base_id
+            suffix = 1
+            while claim_id in used_ids:
+                suffix += 1
+                claim_id = f"{base_id}_d{suffix}"
+            used_ids.add(claim_id)
             seed = _claim_seed(
-                claim_id=f"c_{side}_{stage}_{index:03d}",
+                claim_id=claim_id,
                 statement=item,
                 position=position,
                 source=f"{side}_{stage}",

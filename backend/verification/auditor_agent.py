@@ -134,6 +134,10 @@ def _coerce_verification_map(
     status strings become ``inconclusive``.  This guarantees callers can rely on
     one entry per input claim and on the six-value enum.
     """
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"Auditor response was {type(payload).__name__}, expected an object"
+        )
     raw_results = payload.get("verification_results")
     if not isinstance(raw_results, dict):
         # Some free-tier models drop the wrapper and return {claim_id: {...}}.
