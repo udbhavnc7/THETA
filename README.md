@@ -190,6 +190,7 @@ serves the UI and `/docs` the OpenAPI explorer.
 
 | Endpoint | Purpose |
 |---|---|
+| `POST /api/v1/companies/{id}/ingest` | Fetch EDGAR filings + XBRL facts on demand (inline fallback) |
 | `GET /api/v1/companies/{id}/fundamentals` | Annual facts, deterministic ratios and a grounded company brief |
 | `GET /api/v1/research/{id}` | Analysis status, agent runs and final verdict |
 | `GET /api/v1/research/{id}/messages` | Full Bull/Bear debate transcript (openings, rebuttals, closings) |

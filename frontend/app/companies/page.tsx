@@ -154,6 +154,8 @@ function CompanyContent() {
   const [watchlists, setWatchlists] = useState<Watchlist[] | null>(null)
   const [watchlistId, setWatchlistId] = useState("")
   const [watchlistMessage, setWatchlistMessage] = useState<string | null>(null)
+  const [ingesting, setIngesting] = useState(false)
+  const [ingestMessage, setIngestMessage] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>("overview")
   const [error, setError] = useState<string | null>(null)
 
@@ -209,6 +211,64 @@ function CompanyContent() {
   }, [companyId])
 
   useEffect(load, [load])
+
+  // Poll while on-demand EDGAR ingestion runs.  The endpoint starts the work
+  // after responding, so the page watches the coverage count rather than
+  // holding a long HTTP request open.
+  useEffect(() => {
+    if (!ingesting || !companyId) return
+    let cancelled = false
+    let attempts = 0
+    const interval = setInterval(async () => {
+      attempts += 1
+      try {
+        const data = await api<FundamentalsResponse>(
+          `/api/v1/companies/${companyId}/fundamentals`,
+        )
+        if (cancelled) return
+        setFundamentals(data)
+        if (data.coverage.facts > 0) {
+          setIngesting(false)
+          setIngestMessage("SEC data loaded.")
+          clearInterval(interval)
+          api<{ filings: FilingSummary[] }>(`/api/v1/companies/${companyId}/filings`)
+            .then((response) => setFilings(response.filings))
+            .catch(() => undefined)
+        } else if (attempts >= 24) {
+          setIngesting(false)
+          setIngestMessage(
+            "Ingestion is taking longer than usual. Refresh in a minute to check again.",
+          )
+          clearInterval(interval)
+        }
+      } catch {
+        /* transient while the worker writes; keep polling */
+      }
+    }, 5000)
+    return () => {
+      cancelled = true
+      clearInterval(interval)
+    }
+  }, [ingesting, companyId])
+
+  async function startIngestion() {
+    if (!companyId) return
+    setIngesting(true)
+    setIngestMessage(null)
+    try {
+      const data = await api<{ status: string; message: string }>(
+        `/api/v1/companies/${companyId}/ingest`,
+        { method: "POST" },
+      )
+      setIngestMessage(data.message)
+      if (data.status === "already_ingested") setIngesting(false)
+    } catch (err) {
+      setIngestMessage(
+        err instanceof Error ? err.message : "Could not start ingestion",
+      )
+      setIngesting(false)
+    }
+  }
 
   async function startResearch() {
     if (!companyId) return
@@ -453,6 +513,21 @@ function CompanyContent() {
                       <p className="mono mt-4 border-t border-white/10 pt-4 text-[10px] text-white/30">
                         Latest period {fundamentals.brief.coverage.latest_period_end}
                       </p>
+                    )}
+                    {fundamentals && fundamentals.coverage.facts === 0 && (
+                      <div className="mt-4 border-t border-white/10 pt-4">
+                        <button
+                          className="btn btn-ghost w-full !py-2"
+                          onClick={startIngestion}
+                          disabled={ingesting}
+                        >
+                          {ingesting ? "Loading SEC data…" : "Load SEC data"}
+                        </button>
+                        <p className="mt-3 text-[11px] leading-relaxed text-white/35">
+                          {ingestMessage ??
+                            "Fetch EDGAR filings and XBRL facts now, without waiting for a worker."}
+                        </p>
+                      </div>
                     )}
                   </section>
 

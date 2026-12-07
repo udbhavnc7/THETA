@@ -41,6 +41,26 @@ async def _check_redis() -> str:
         return "error"
 
 
+def _celery_ping() -> list:
+    from celery_app import celery_app
+
+    return celery_app.control.ping(timeout=0.5) or []
+
+
+async def _check_celery() -> dict[str, Any]:
+    """Report whether any Celery worker answered the broker broadcast.
+
+    Ingestion and the debate pipeline also have inline fallbacks, so a missing
+    worker is informational rather than a hard dependency failure.
+    """
+    try:
+        replies = await asyncio.to_thread(_celery_ping)
+        return {"status": "ok" if replies else "no_worker", "workers": len(replies)}
+    except Exception as exc:  # noqa: BLE001 - health checks must not raise
+        logger.warning("Celery health check failed: %s", exc)
+        return {"status": "error", "workers": 0}
+
+
 @router.get("/health", summary="Comprehensive system health")
 async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Return the health of every dependency the API relies on."""
@@ -52,6 +72,7 @@ async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         db_status = "error"
 
     redis_status = await _check_redis()
+    celery_status = await _check_celery()
 
     dependencies = {
         "database": db_status,
@@ -64,6 +85,7 @@ async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
         "version": "1.0.0",
         "environment": settings.ENVIRONMENT,
         "dependencies": dependencies,
+        "celery": celery_status,
         "llm_provider": settings.LLM_PROVIDER,
         "edgar_user_agent_configured": bool(settings.EDGAR_USER_AGENT),
         "timestamp": int(time.time()),

@@ -33,7 +33,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_
@@ -221,6 +221,88 @@ async def resolve_company(
         ticker=primary_ticker,
         created_at=company.created_at,
     )
+
+
+# ---------------------------------------------------------------------------
+# 2.1b On-demand SEC ingestion
+# ---------------------------------------------------------------------------
+
+
+def _run_ingestion(company_id: str) -> None:
+    """Run EDGAR ingestion inline, independent of the Celery worker.
+
+    Render's free tier only guarantees a web service, so a background worker
+    can be absent even though the API is healthy.  ``Task.apply`` executes the
+    task body eagerly with a proper request context, which keeps this path
+    functionally identical to the queued worker path.
+    """
+    from sec_ingestion.tasks import ingest_company
+
+    try:
+        result = ingest_company.apply(args=[company_id])
+        logger.info("Inline ingestion finished for %s: %r", company_id, result.result)
+    except Exception:  # noqa: BLE001 - background failures must not crash the API
+        logger.exception("Inline ingestion failed for company %s", company_id)
+
+
+@router.post(
+    "/{company_id}/ingest",
+    status_code=202,
+    summary="Ingest SEC filings and XBRL facts now",
+    description=(
+        "Fetches the company's EDGAR submissions and company facts and persists "
+        "them in the background. Safe to call when the Celery worker is "
+        "unavailable; existing facts are de-duplicated. Returns 409 when both "
+        "filings and facts are already present."
+    ),
+)
+async def ingest_company_now(
+    company_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from sqlalchemy import func
+
+    from filings.models import Filing
+
+    company = await get_company_or_404(db, company_id)
+    fact_count = int(
+        (
+            await db.execute(
+                select(func.count(FinancialFact.id)).where(
+                    FinancialFact.company_id == company.id
+                )
+            )
+        ).scalar_one()
+    )
+    filing_count = int(
+        (
+            await db.execute(
+                select(func.count(Filing.id)).where(Filing.company_id == company.id)
+            )
+        ).scalar_one()
+    )
+
+    if fact_count > 0 and filing_count > 0:
+        return {
+            "company_id": str(company.id),
+            "status": "already_ingested",
+            "facts": fact_count,
+            "filings": filing_count,
+            "message": "SEC data is already present for this company.",
+        }
+
+    background_tasks.add_task(_run_ingestion, str(company.id))
+    return {
+        "company_id": str(company.id),
+        "status": "queued",
+        "facts": fact_count,
+        "filings": filing_count,
+        "message": (
+            "Ingestion started. EDGAR data usually appears within 30 seconds; "
+            "refresh this page afterwards."
+        ),
+    }
 
 
 # ---------------------------------------------------------------------------
