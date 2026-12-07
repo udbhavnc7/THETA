@@ -58,7 +58,11 @@ async def _check_celery() -> dict[str, Any]:
         return {"status": "ok" if replies else "no_worker", "workers": len(replies)}
     except Exception as exc:  # noqa: BLE001 - health checks must not raise
         logger.warning("Celery health check failed: %s", exc)
-        return {"status": "error", "workers": 0}
+        return {
+            "status": "error",
+            "workers": 0,
+            "detail": f"{type(exc).__name__}: {exc}"[:500],
+        }
 
 
 @router.get("/health", summary="Comprehensive system health")

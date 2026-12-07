@@ -228,8 +228,8 @@ async def resolve_company(
 # ---------------------------------------------------------------------------
 
 
-def _run_ingestion(company_id: str) -> None:
-    """Run EDGAR ingestion inline, independent of the Celery worker.
+def _run_ingestion(company_id: str) -> dict[str, Any]:
+    """Run EDGAR ingestion inline and return a diagnostic payload.
 
     Render's free tier only guarantees a web service, so a background worker
     can be absent even though the API is healthy.  ``Task.apply`` executes the
@@ -240,9 +240,19 @@ def _run_ingestion(company_id: str) -> None:
 
     try:
         result = ingest_company.apply(args=[company_id])
-        logger.info("Inline ingestion finished for %s: %r", company_id, result.result)
-    except Exception:  # noqa: BLE001 - background failures must not crash the API
+        value = result.result
+        if result.status == "FAILURE":
+            return {
+                "status": "error",
+                "error": f"{type(value).__name__}: {value}",
+                "traceback": (result.traceback or "")[-4_000:],
+            }
+        if not isinstance(value, dict):
+            return {"status": "ok", "result": str(value)}
+        return {"status": "ok", **value}
+    except Exception as exc:  # noqa: BLE001 - background failures must not crash the API
         logger.exception("Inline ingestion failed for company %s", company_id)
+        return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
 
 @router.post(
@@ -253,12 +263,14 @@ def _run_ingestion(company_id: str) -> None:
         "Fetches the company's EDGAR submissions and company facts and persists "
         "them in the background. Safe to call when the Celery worker is "
         "unavailable; existing facts are de-duplicated. Returns 409 when both "
-        "filings and facts are already present."
+        "filings and facts are already present. Pass ``wait=true`` to run "
+        "ingestion inline and receive the diagnostic result."
     ),
 )
 async def ingest_company_now(
     company_id: uuid.UUID,
     background_tasks: BackgroundTasks,
+    wait: bool = Query(False, description="Run inline and return the result"),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     from sqlalchemy import func
@@ -291,6 +303,12 @@ async def ingest_company_now(
             "filings": filing_count,
             "message": "SEC data is already present for this company.",
         }
+
+    if wait:
+        from starlette.concurrency import run_in_threadpool
+
+        result = await run_in_threadpool(_run_ingestion, str(company.id))
+        return {"company_id": str(company.id), **result}
 
     background_tasks.add_task(_run_ingestion, str(company.id))
     return {
