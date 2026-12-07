@@ -132,12 +132,12 @@ def _collapse_whitespace(text: str) -> str:
 _ITEM_HEADING_RE = re.compile(
     r"""
     (?:^|\n)                      # start of string or line boundary
-    [ \t]*                        # optional leading whitespace
+    [ \t\xa0]*                    # optional leading whitespace
     ITEM                          # literal word ITEM (case-insensitive flag set)
-    [ \t]+                        # one or more spaces/tabs
+    [ \t\xa0]+                    # one or more spaces/tabs/non-breaking spaces
     (\d{1,2}[A-C]?)               # item number, e.g. 1, 1A, 7A, 9C
     \.?                           # optional trailing dot
-    (?:[ \t]|$|\n)                # space, end-of-string, or newline follows
+    (?:[ \t\xa0]|$|\n)            # space, end-of-string, or newline follows
     """,
     re.IGNORECASE | re.VERBOSE | re.MULTILINE,
 )
@@ -264,6 +264,26 @@ def parse_sections_from_text(text: str, form_type: str) -> list[ParsedSection]:
     """
     form_key = _normalise_form_type(form_type)
     return _parse_plain_text_internal(text, form_key, original_html=None)
+
+
+def parse_filing_document(raw: str, form_type: str) -> list[ParsedSection]:
+    """Parse an EDGAR primary document, choosing HTML or plain-text handling.
+
+    Modern filings are inline-XBRL HTML where item headings are separated by
+    non-breaking spaces and table cells.  Running the plain-text regex over raw
+    markup produces a single 35k-word ``Document`` blob, so detect HTML first
+    and use BeautifulSoup to normalise whitespace.
+    """
+    head = (raw or "")[:4000].lower()
+    looks_like_html = (
+        "<html" in head
+        or "<!doctype html" in head
+        or "<ix:" in head
+        or head.lstrip().startswith("<")
+    )
+    if looks_like_html:
+        return parse_sections_from_html(raw, form_type)
+    return parse_sections_from_text(raw, form_type)
 
 
 # ---------------------------------------------------------------------------

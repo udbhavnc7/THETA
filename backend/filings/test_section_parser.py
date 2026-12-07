@@ -356,3 +356,42 @@ class TestStartPosition:
         for s in sections:
             assert isinstance(s.start_position, int)
             assert s.start_position >= 0
+
+
+# ---------------------------------------------------------------------------
+# 11. parse_filing_document auto-detection
+# ---------------------------------------------------------------------------
+
+class TestParseFilingDocument:
+    def test_html_document_uses_html_parser(self):
+        from filings.section_parser import parse_filing_document
+
+        html = _html_10k({"1": "Business text.", "1A": "Risk text.", "7": "MD&A text."})
+        sections = parse_filing_document(html, "10-K")
+
+        item_nums = {s.item_number for s in sections}
+        assert {"1", "1A", "7"} <= item_nums
+
+    def test_plain_text_document_uses_text_parser(self):
+        from filings.section_parser import parse_filing_document
+
+        text = "Item 1.\nBusiness text.\nItem 7.\nMD&A text.\n"
+        sections = parse_filing_document(text, "10-K")
+
+        assert {s.item_number for s in sections} == {"1", "7"}
+
+    def test_inline_xbrl_heading_with_nbsp_is_split(self):
+        from filings.section_parser import parse_filing_document
+
+        html = (
+            "<html><body><p>Item 1.\u00a0\u00a0\u00a0\u00a0Business</p>"
+            "<p>Company overview.</p>"
+            "<p>Item 7.\u00a0\u00a0\u00a0\u00a0Management's Discussion</p>"
+            "<p>Revenue discussion.</p></body></html>"
+        )
+        sections = parse_filing_document(html, "10-K")
+        by_item = {s.item_number: s for s in sections}
+
+        assert "1" in by_item and "7" in by_item
+        assert by_item["1"].word_count > 1
+        assert "Company overview" in by_item["1"].text

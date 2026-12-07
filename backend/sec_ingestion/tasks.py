@@ -273,7 +273,7 @@ def parse_filing_sections(self: Task, filing_id: str, force: bool = False) -> di
 
     try:
         # Import here to avoid circular imports at module level.
-        from filings.section_parser import parse_sections_from_text
+        from filings.section_parser import parse_filing_document
         from sec_ingestion.edgar_client import EdgarClient
 
         with get_sync_db() as db:
@@ -324,7 +324,7 @@ def parse_filing_sections(self: Task, filing_id: str, force: bool = False) -> di
             # Parse sections.  The parser returns ParsedSection objects (in
             # older revisions the tasks code incorrectly assumed a mapping,
             # which made every parse attempt fail).
-            sections = parse_sections_from_text(raw_text, form_type)
+            sections = parse_filing_document(raw_text, form_type)
 
             # Remove any previously parsed sections for a clean re-ingest.
             db.query(FilingSection).filter(FilingSection.filing_id == filing.id).delete()

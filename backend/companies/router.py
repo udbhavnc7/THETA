@@ -51,7 +51,7 @@ from financial_data.analysis import (
 from financial_data.fact_selection import calculator_inputs
 from financial_data.models import FinancialFact
 from companies.service import get_or_create_company, get_primary_ticker
-from filings.section_parser import parse_sections_from_text
+from filings.section_parser import parse_filing_document, parse_sections_from_text
 from sec_ingestion.edgar_client import EdgarAPIError, EdgarClient
 
 from typing import Optional, List, Dict, Any
@@ -727,7 +727,7 @@ async def get_filing_sections(
 
     # Parse sections using the shared parser
     try:
-        sections = parse_sections_from_text(document_text, filing.form_type or "10-K")
+        sections = parse_filing_document(document_text, filing.form_type or "10-K")
     except Exception as exc:
         logger.warning(
             "Section parsing failed for %s: %s", filing_id, exc
