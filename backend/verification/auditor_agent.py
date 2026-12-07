@@ -272,7 +272,7 @@ async def run_auditor_verify(
         try:
             payload = await client.generate_json(
                 model=effective_model,
-                max_tokens=8_192,
+                max_tokens=2_000,
                 temperature=0.1,
                 system=AUDITOR_SYSTEM_PROMPT,
                 user=user_prompt,

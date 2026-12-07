@@ -255,7 +255,7 @@ async def run_judge_render(
         try:
             payload = await client.generate_json(
                 model=effective_model,
-                max_tokens=4_096,
+                max_tokens=1_800,
                 temperature=0.1,
                 system=JUDGE_SYSTEM_PROMPT,
                 user=user_prompt,

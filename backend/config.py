@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str | None = None
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
+    # Free-tier GPT-OSS limit. The client paces requests against this rolling
+    # window and adjusts automatically if Groq advertises a different value.
+    GROQ_TPM_LIMIT: int = 8000
 
     GEMINI_API_KEY: str | None = None
     # Google also documents GOOGLE_API_KEY as the conventional env var name.

@@ -104,6 +104,7 @@ Open `.env` and fill in the required values:
 | `GROQ_API_KEY` | Your Groq API key (free, from https://console.groq.com/keys) — paste it into the repo-root `.env` locally, or into Render's `GROQ_API_KEY` env var in production. Never commit it |
 | `LLM_PROVIDER` | `groq` (default), `auto`, `gemini`, `anthropic`, or `mock` |
 | `GROQ_MODEL` | Optional model override, default `openai/gpt-oss-120b` |
+| `GROQ_TPM_LIMIT` | Free-tier tokens-per-minute budget used to pace debate requests, default `8000` |
 | `SECRET_KEY` | Random 32-byte hex string for JWT signing |
 | `EDGAR_USER_AGENT` | Identifies your app to SEC EDGAR (required by SEC policy) |
 | `CORS_ORIGINS` | Comma-separated allowed origins for the API |

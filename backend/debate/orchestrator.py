@@ -63,8 +63,11 @@ from verification.auditor_agent import (
 
 logger = logging.getLogger(__name__)
 
-_PROMPT_FACTS_CHARS = 20_000
-_PROMPT_FILINGS_CHARS = 40_000
+# Prompt budgets are sized for Groq's 8K tokens-per-minute free tier: a single
+# request must include the prompt and its completion, so the whole debate keeps
+# each call under roughly 6K tokens.
+_PROMPT_FACTS_CHARS = 6_000
+_PROMPT_FILINGS_CHARS = 10_000
 
 
 def _utcnow() -> datetime:

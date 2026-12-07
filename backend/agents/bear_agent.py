@@ -140,7 +140,7 @@ the required JSON object."""
 
     raw_response = await client.generate_json(
         model=effective_model,
-        max_tokens=4096,
+        max_tokens=1500,
         temperature=0.2,
         system=BEAR_SYSTEM_PROMPT,
         user=user_prompt,

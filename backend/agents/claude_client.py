@@ -21,8 +21,12 @@ import asyncio
 import copy
 import json
 import logging
+import random
 import re
-from typing import Any, Dict, Optional
+import threading
+import time
+from collections import deque
+from typing import Any, Deque, Dict, Optional
 
 import httpx
 
@@ -52,6 +56,23 @@ _GROQ_FALLBACK_MODELS = (
 # model is unavailable; later calls reuse the working model without probing
 # the catalog again.
 _RUNTIME_MODEL_OVERRIDES: dict[str, str] = {}
+
+# Adaptive pacing for providers with a low tokens-per-minute allowance.  The
+# first 429 sets a minimum interval between requests, which lets a multi-agent
+# debate finish instead of burning retries simultaneously.
+_GROQ_PACING_SECONDS = 0.0
+_GROQ_NEXT_SLOT = 0.0
+_GROQ_SLOT_LOCK = threading.Lock()
+
+# Rolling one-minute token budget.  Groq's free tier allows 8K tokens per
+# minute for GPT-OSS, so a six-call debate cannot fire in parallel.  Requests
+# reserve their estimated prompt + completion tokens here and sleep until the
+# window has room.  The limit is adjusted if the provider reports a different
+# value in a 429 response.
+_GROQ_TPM_LIMIT = settings.GROQ_TPM_LIMIT
+_GROQ_TOKEN_USAGE: Deque[tuple[float, int]] = deque()
+_GROQ_BUDGET_LOCK = threading.Lock()
+_CHARS_PER_TOKEN = 3.5
 
 # Retry delays: 1 s, 2 s, 4 s…
 BASE_BACKOFF_SECONDS = 1.0
@@ -105,12 +126,122 @@ def _backoff_delay(attempt: int) -> float:
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
     value = response.headers.get("retry-after")
-    if not value:
-        return None
+    if value:
+        try:
+            return max(0.0, float(value))
+        except ValueError:
+            pass
+
+    # Groq reports the reset window in the JSON error message rather than a
+    # Retry-After header, e.g. "Please try again in 20.7375s".
+    match = re.search(r"try again in ([\d.]+)\s*s", response.text or "")
+    if match:
+        try:
+            return max(0.0, float(match.group(1)))
+        except ValueError:
+            return None
+    return None
+
+
+def _note_groq_rate_limit(delay: float, body: str = "") -> None:
+    """Remember the provider's suggested wait and advertised token limit."""
+    global _GROQ_PACING_SECONDS, _GROQ_TPM_LIMIT
+    if delay > 0:
+        with _GROQ_SLOT_LOCK:
+            _GROQ_PACING_SECONDS = max(
+                _GROQ_PACING_SECONDS, min(60.0, delay + 1.0)
+            )
+
+    limit_match = re.search(r"limit\s+(\d+)", body or "", re.IGNORECASE)
+    if not limit_match:
+        return
     try:
-        return max(0.0, float(value))
+        advertised = int(limit_match.group(1))
     except ValueError:
-        return None
+        return
+    if advertised <= 0:
+        return
+    with _GROQ_BUDGET_LOCK:
+        if advertised != _GROQ_TPM_LIMIT:
+            logger.info(
+                "Adjusting Groq token budget from %d to %d TPM",
+                _GROQ_TPM_LIMIT,
+                advertised,
+            )
+            _GROQ_TPM_LIMIT = advertised
+
+
+def _estimate_request_tokens(system: str, user: str, max_tokens: int) -> int:
+    """Conservatively estimate prompt + completion tokens for a request."""
+    prompt = int((len(system or "") + len(user or "")) / _CHARS_PER_TOKEN)
+    return max(1, prompt + max(0, max_tokens) + 64)
+
+
+async def _acquire_groq_budget(tokens: int) -> None:
+    """Wait until a request of ``tokens`` fits in the rolling TPM window."""
+    if tokens <= 0:
+        return
+
+    while True:
+        wait_for = 0.0
+        with _GROQ_BUDGET_LOCK:
+            now = time.monotonic()
+            while _GROQ_TOKEN_USAGE and _GROQ_TOKEN_USAGE[0][0] <= now - 60:
+                _GROQ_TOKEN_USAGE.popleft()
+
+            used = sum(amount for _, amount in _GROQ_TOKEN_USAGE)
+            limit = _GROQ_TPM_LIMIT
+
+            if tokens >= limit:
+                # The request alone cannot fit.  Sending it immediately is the
+                # only way to make progress (waiting cannot shrink it); the
+                # caller will surface the provider's 429 if it rejects us.
+                logger.warning(
+                    "Groq request estimated at %d tokens exceeds the %d TPM "
+                    "budget; the prompt or max_tokens must be reduced",
+                    tokens,
+                    limit,
+                )
+                _GROQ_TOKEN_USAGE.append((now, limit))
+                return
+
+            if used + tokens <= limit:
+                _GROQ_TOKEN_USAGE.append((now, tokens))
+                return
+
+            # Wait until enough of the oldest usage leaves the 60s window.
+            needed = used + tokens - limit
+            freed = 0
+            for recorded_at, amount in _GROQ_TOKEN_USAGE:
+                freed += amount
+                if freed >= needed:
+                    wait_for = max(1.0, recorded_at + 60 - now)
+                    break
+
+        logger.info(
+            "Waiting %.0fs for the Groq token budget (limit %d TPM)",
+            wait_for,
+            _GROQ_TPM_LIMIT,
+        )
+        await asyncio.sleep(wait_for)
+
+
+async def _wait_for_groq_slot() -> None:
+    """Reserve a start slot so concurrent agents do not trip the TPM limit."""
+    global _GROQ_NEXT_SLOT
+    interval = _GROQ_PACING_SECONDS
+    if interval <= 0:
+        return
+
+    with _GROQ_SLOT_LOCK:
+        now = time.monotonic()
+        start = max(now, _GROQ_NEXT_SLOT)
+        _GROQ_NEXT_SLOT = start + interval
+
+    delay = start - now
+    if delay > 0:
+        logger.info("Pacing Groq request for %.1fs to respect the TPM limit", delay)
+        await asyncio.sleep(delay)
 
 
 def wrap_in_source_document(
@@ -285,7 +416,14 @@ class LLMClient:
                 body = exc.response.text[:800]
                 last_error = exc
                 if status in (408, 409, 429, 500, 502, 503, 504) and attempt < self.max_retries:
-                    delay = _retry_after_seconds(exc.response) or _backoff_delay(attempt)
+                    suggested = _retry_after_seconds(exc.response)
+                    if status == 429:
+                        delay = suggested or max(10.0, _backoff_delay(attempt) * 4)
+                        delay += random.uniform(1.0, 3.0)
+                        if self.provider == "groq":
+                            _note_groq_rate_limit(delay, body)
+                    else:
+                        delay = suggested or _backoff_delay(attempt)
                     logger.warning(
                         "LLM provider %s returned HTTP %s (attempt %d/%d); "
                         "retrying in %.1fs: %s",
@@ -387,6 +525,10 @@ class LLMClient:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
+        await _wait_for_groq_slot()
+        await _acquire_groq_budget(
+            _estimate_request_tokens(system, user, max_tokens)
+        )
         try:
             data = await self._post_with_retries(url, headers=headers, payload=payload)
         except RuntimeError as exc:

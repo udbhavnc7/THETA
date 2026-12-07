@@ -246,11 +246,12 @@ async def create_research_analysis(
 @router.post(
     "/{analysis_id}/run",
     status_code=202,
-    summary="Run or retry an analysis inline",
+    summary="Run or retry an analysis",
     description=(
-        "Starts the debate pipeline in-process. Useful when the Celery queue "
-        "is unavailable or a previous attempt failed. Completed analyses are "
-        "left untouched unless ``force=true``."
+        "Queues the debate on the Celery worker when one is connected and "
+        "falls back to running in-process otherwise. Useful when the Celery "
+        "queue is unavailable or a previous attempt failed. Completed "
+        "analyses are left untouched unless ``force=true``."
     ),
 )
 async def run_research_analysis(
@@ -284,13 +285,30 @@ async def run_research_analysis(
 
     from debate.orchestrator import run_debate_pipeline
 
-    background_tasks.add_task(run_debate_pipeline, str(analysis.id))
-    logger.info("Manual inline debate run requested for %s", analysis.id)
+    # Prefer the supervised Celery worker when it is alive so a long debate
+    # does not occupy the web process (and survive a web restart).  Fall back
+    # to the in-process runner when the queue is unavailable.
+    mode = "inline"
+    workers = await asyncio.to_thread(celery_worker_count, 1.0)
+    if workers > 0:
+        try:
+            from debate.tasks import run_debate
+
+            run_debate.delay(str(analysis.id))
+            mode = "celery"
+        except Exception as exc:  # noqa: BLE001 - broker/network failure
+            logger.warning(
+                "Could not queue manual debate run for %s: %s", analysis.id, exc
+            )
+
+    if mode == "inline":
+        background_tasks.add_task(run_debate_pipeline, str(analysis.id))
+        logger.info("Manual inline debate run requested for %s", analysis.id)
 
     return {
         "analysis_id": str(analysis.id),
         "status": "queued",
-        "mode": "inline",
+        "mode": mode,
         "status_url": f"/api/v1/research/{analysis.id}",
     }
 
