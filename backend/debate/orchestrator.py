@@ -306,6 +306,9 @@ def _persist_judge(
                 "judge_fallback": judge_fallback,
                 "model_version": context.model_version,
                 "prompt_version": context.prompt_version,
+                # Full judge output (strongest arguments, unsupported claims,
+                # unresolved questions, risks, limitations) for the report UI.
+                "judge_detail": _json_safe(judge_result),
             }
         )
 

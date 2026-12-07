@@ -39,6 +39,7 @@ export default function WatchlistsPage() {
   const [description, setDescription] = useState("")
   const [companyId, setCompanyId] = useState("")
   const [targetList, setTargetList] = useState<string | null>(null)
+  const [checkResults, setCheckResults] = useState<Record<string, string>>({})
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -101,6 +102,26 @@ export default function WatchlistsPage() {
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add company")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function checkFilings(watchlistId: string) {
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await api<{ checked: number }>(
+        `/api/v1/monitoring/watchlists/${watchlistId}/check`,
+        { method: "POST" },
+      )
+      setCheckResults((current) => ({
+        ...current,
+        [watchlistId]: `${result.checked} company(ies) checked · alerts refreshed`,
+      }))
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not check filings")
     } finally {
       setBusy(false)
     }
@@ -226,15 +247,29 @@ export default function WatchlistsPage() {
                           </button>
                         </div>
                       ) : (
-                        <button
-                          className="nav-link mt-4"
-                          onClick={() => {
-                            setTargetList(watchlist.id)
-                            setCompanyId("")
-                          }}
-                        >
-                          + Add company
-                        </button>
+                        <div className="mt-4 flex items-center justify-between">
+                          <button
+                            className="nav-link"
+                            onClick={() => {
+                              setTargetList(watchlist.id)
+                              setCompanyId("")
+                            }}
+                          >
+                            + Add company
+                          </button>
+                          <button
+                            className="nav-link"
+                            onClick={() => checkFilings(watchlist.id)}
+                            disabled={busy}
+                          >
+                            Check filings
+                          </button>
+                        </div>
+                      )}
+                      {checkResults[watchlist.id] && (
+                        <p className="mt-2 text-[11px] text-white/35">
+                          {checkResults[watchlist.id]}
+                        </p>
                       )}
                     </li>
                   ))}

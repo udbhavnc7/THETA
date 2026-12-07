@@ -19,6 +19,12 @@ if [ "${RUN_CELERY_WORKER:-0}" = "1" ]; then
     --loglevel=info \
     --pool=solo \
     --concurrency=1 &
+  if [ "${RUN_CELERY_BEAT:-1}" = "1" ]; then
+    echo "==> Starting Celery beat (hourly filing monitor)"
+    celery -A celery_app beat \
+      --loglevel=info \
+      --schedule /tmp/celerybeat-schedule &
+  fi
 fi
 
 echo "==> Starting THETA API on port ${PORT:-8000}"

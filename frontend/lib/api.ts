@@ -131,6 +131,7 @@ export type AnalysisStatus = {
   status: string
   model_version: string
   prompt_version: string
+  as_of?: string | null
   error_message: string | null
   created_at: string | null
   started_at: string | null
@@ -170,4 +171,82 @@ export type FinancialFact = {
   period_end: string | null
   fiscal_year: number | null
   fiscal_quarter: number | null
+}
+
+export type CalculationResult = {
+  formula_id: string
+  metric_name: string
+  result: number | null
+  unit: string | null
+  period_start: string | null
+  period_end: string | null
+  error_code: string | null
+  formula_description: string
+  inputs_used: Record<string, unknown> | null
+  input_fact_ids: string[] | null
+}
+
+export type ClaimEvidence = {
+  accession_number: string | null
+  filing_id: string | null
+  section_name: string | null
+  item_number: string | null
+  source_url: string | null
+  excerpt: string | null
+  evidence_type: string | null
+  extracted_value: number | null
+}
+
+export type ClaimEntry = {
+  id: string
+  claim_id: string
+  category: string
+  statement: string
+  position: string | null
+  verification_status: string
+  auditor_run_id: string | null
+  judge_score: number | null
+  judge_disclaimer: string | null
+  created_at: string | null
+  evidence: ClaimEvidence[]
+  verification: {
+    result: string
+    justification: string | null
+    period_check: string | null
+    context_check: string | null
+    checked_at: string | null
+  } | null
+}
+
+export type ClaimsResponse = {
+  analysis_id: string
+  claims: ClaimEntry[]
+  total: number
+  status_counts: Record<string, number>
+}
+
+export type JudgeReport = {
+  overall_score: number
+  score_breakdown: Record<string, number | null>
+  verdict: string
+  disclaimer_text: string
+  key_findings: string[]
+  written_at: string | null
+  analysis_id?: string
+  company_id?: string
+  model_version?: string
+  prompt_version?: string
+  analysis_completed_at?: string | null
+  verification_summary?: Record<string, number> | null
+  claim_count?: number | null
+  judge_fallback?: boolean
+  bull_score?: number | null
+  bear_score?: number | null
+  strongest_bull_argument?: string | null
+  strongest_bear_argument?: string | null
+  unsupported_claims?: string[]
+  contradicted_claims?: string[]
+  unresolved_questions?: string[]
+  financial_risks?: string[]
+  limitations?: string | null
 }

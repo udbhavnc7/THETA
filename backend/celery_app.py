@@ -58,6 +58,14 @@ celery_app.conf.update(
     # Timezone
     timezone="UTC",
     enable_utc=True,
+    # Periodic work.  ``celery beat`` (started by start.sh alongside the
+    # worker) sweeps watched companies for new SEC filings every hour.
+    beat_schedule={
+        "check-watched-filings-hourly": {
+            "task": "check_watched_filings",
+            "schedule": 3600.0,
+        },
+    },
 )
 
 # ---------------------------------------------------------------------------

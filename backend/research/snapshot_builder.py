@@ -116,8 +116,14 @@ async def build_research_snapshot(
     company_id: uuid.UUID,
     model_version: str,
     prompt_version: str = "v1.0",
+    as_of: datetime | None = None,
 ) -> ResearchSnapshot:
     """Build, persist (flush), and return an immutable research snapshot.
+
+    ``as_of`` implements historical replay (Phase 6): only financial facts and
+    filings that were publicly available by that cutoff are captured, so a
+    replayed analysis can never silently see later information.  The cutoff is
+    stored on the snapshot itself.
 
     The caller owns the transaction and must commit the session.
     """
@@ -145,11 +151,14 @@ async def build_research_snapshot(
     }
 
     # -- Financial facts ----------------------------------------------------
-    fact_result = await db.execute(
+    fact_stmt = (
         select(FinancialFact)
         .where(FinancialFact.company_id == company_id)
         .order_by(FinancialFact.period_end.desc(), FinancialFact.retrieval_timestamp.desc())
     )
+    if as_of is not None:
+        fact_stmt = fact_stmt.where(FinancialFact.retrieval_timestamp <= as_of)
+    fact_result = await db.execute(fact_stmt)
     facts_rows = list(fact_result.scalars().all())
 
     financial_facts: Dict[str, Any] = {}
@@ -189,12 +198,17 @@ async def build_research_snapshot(
             logger.warning("Ratio computation failed for snapshot: %s", exc, exc_info=True)
 
     # -- Latest filings and their parsed sections ---------------------------
-    filing_result = await db.execute(
+    filing_stmt = (
         select(Filing)
         .where(Filing.company_id == company_id)
         .order_by(Filing.filing_date.desc())
         .limit(MAX_SNAPSHOT_FILINGS)
     )
+    if as_of is not None:
+        # A filing is only knowable after it was filed; use the filing date as
+        # the public-availability cutoff.
+        filing_stmt = filing_stmt.where(Filing.filing_date <= as_of.date())
+    filing_result = await db.execute(filing_stmt)
     filings = list(filing_result.scalars().all())
 
     filings_json: List[Dict[str, Any]] = []
@@ -266,6 +280,7 @@ async def build_research_snapshot(
         model_version=model_version,
         prompt_version=prompt_version,
         data_version=data_version,
+        as_of=as_of,
         company_profile_json=company_profile,
         financial_facts_json=financial_facts,
         calculations_json=calculations,

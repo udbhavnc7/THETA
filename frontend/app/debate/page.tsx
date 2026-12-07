@@ -2,12 +2,37 @@
 
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { Suspense, useEffect, useState } from "react"
+import { Suspense, useEffect, useMemo, useState } from "react"
 
 import TopBar from "../../components/TopBar"
-import { API_BASE, AnalysisStatus, api } from "../../lib/api"
+import {
+  API_BASE,
+  AnalysisStatus,
+  ClaimEntry,
+  ClaimsResponse,
+  JudgeReport,
+  api,
+} from "../../lib/api"
 
 const ACTIVE_STATUSES = new Set(["queued", "running", "draft", "pending"])
+
+const SCORE_MAXIMA: [string, number][] = [
+  ["accuracy", 30],
+  ["evidence", 25],
+  ["reasoning", 20],
+  ["counterargument", 15],
+  ["uncertainty", 10],
+]
+
+const STATUS_STYLES: Record<string, string> = {
+  verified: "bg-white text-black border-white",
+  verified_refuted: "bg-white/15 text-white border-white/60",
+  refuted: "bg-transparent text-white border-white line-through",
+  contradicted: "bg-transparent text-white border-white line-through",
+  unverified: "bg-transparent text-white/50 border-white/25",
+  inconclusive: "bg-transparent text-white/50 border-white/25",
+  pending: "bg-transparent text-white/35 border-white/15",
+}
 
 type StreamEvent = {
   type: "status" | "complete" | "error"
@@ -19,10 +44,25 @@ type StreamEvent = {
   error_message: string | null
 }
 
+function StatusPill({ status }: { status: string }) {
+  return (
+    <span
+      className={`inline-block rounded-full border px-2.5 py-0.5 text-[10px] uppercase tracking-[0.16em] ${
+        STATUS_STYLES[status] ?? STATUS_STYLES.pending
+      }`}
+    >
+      {status.replace(/_/g, " ")}
+    </span>
+  )
+}
+
 function DebateContent() {
   const searchParams = useSearchParams()
   const analysisId = searchParams.get("id")
+
   const [analysis, setAnalysis] = useState<AnalysisStatus | null>(null)
+  const [judge, setJudge] = useState<JudgeReport | null>(null)
+  const [claims, setClaims] = useState<ClaimEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [transport, setTransport] = useState<"stream" | "poll" | null>(null)
 
@@ -53,7 +93,6 @@ function DebateContent() {
       if (polling || cancelled) return
       polling = true
       setTransport("poll")
-
       const poll = async () => {
         const data = await fetchFull()
         if (cancelled) return
@@ -66,9 +105,7 @@ function DebateContent() {
 
     function startStream() {
       try {
-        source = new EventSource(
-          `${API_BASE}/api/v1/research/${analysisId}/stream`,
-        )
+        source = new EventSource(`${API_BASE}/api/v1/research/${analysisId}/stream`)
       } catch {
         startPolling()
         return
@@ -118,8 +155,51 @@ function DebateContent() {
     }
   }, [analysisId])
 
-  const finished =
-    analysis?.status === "completed" || analysis?.status === "failed"
+  // Claims load as soon as the ledger exists; the judge report only exists
+  // once the pipeline finishes.
+  useEffect(() => {
+    if (!analysisId) return
+    let cancelled = false
+    api<ClaimsResponse>(`/api/v1/research/${analysisId}/claims`)
+      .then((data) => {
+        if (!cancelled) setClaims(data.claims)
+      })
+      .catch(() => {
+        if (!cancelled) setClaims([])
+      })
+    api<JudgeReport>(`/api/v1/research/${analysisId}/judge`)
+      .then((data) => {
+        if (!cancelled) setJudge(data)
+      })
+      .catch(() => {
+        /* 404 until the judge has written the report */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [analysisId, analysis?.status])
+
+  const finished = useMemo(
+    () => analysis?.status === "completed" || analysis?.status === "failed",
+    [analysis?.status],
+  )
+
+  const verificationSummary = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const claim of claims ?? []) {
+      counts[claim.verification_status] =
+        (counts[claim.verification_status] ?? 0) + 1
+    }
+    return counts
+  }, [claims])
+
+  const breakdownEntries = judge
+    ? SCORE_MAXIMA.map(([key, maximum]) => ({
+        key,
+        maximum,
+        value: Number(judge.score_breakdown?.[key] ?? 0),
+      }))
+    : []
 
   return (
     <>
@@ -138,6 +218,7 @@ function DebateContent() {
             live{transport ? ` · ${transport === "stream" ? "sse" : "poll"}` : ""}
           </span>
         )}
+        {analysis?.as_of && <span className="tag">as of {analysis.as_of}</span>}
       </div>
       <h1 className="display mt-3 text-4xl sm:text-6xl">AI debate</h1>
 
@@ -157,13 +238,14 @@ function DebateContent() {
 
       {analysis && (
         <>
+          {/* Summary strip */}
           <div className="mt-10 grid gap-5 sm:grid-cols-4">
-            {[
+            {([
               ["Claims", analysis.claim_count],
               ["Messages", analysis.debate_message_count],
               ["Verdict", analysis.verdict ?? "—"],
               ["Score", analysis.overall_score ?? "—"],
-            ].map(([label, value]) => (
+            ] as const).map(([label, value]) => (
               <div key={label} className="card p-5">
                 <p className="eyebrow mb-2">{label}</p>
                 <p className="display text-2xl">{value}</p>
@@ -177,20 +259,187 @@ function DebateContent() {
             </p>
           )}
 
-          {analysis.key_findings.length > 0 && (
-            <div className="mt-10">
-              <h2 className="display text-2xl">Key findings</h2>
-              <ul className="mt-4 space-y-2 text-sm text-white/60">
-                {analysis.key_findings.map((finding) => (
-                  <li key={finding} className="card p-4">
-                    {finding}
-                  </li>
-                ))}
-              </ul>
-            </div>
+          {/* Judge report */}
+          {judge ? (
+            <section className="mt-12">
+              <div className="mb-6 flex items-end justify-between">
+                <h2 className="display text-2xl">Judge report</h2>
+                <span className="tag">Independent</span>
+              </div>
+
+              <div className="card card-glow corners p-8">
+                <div className="flex flex-wrap items-end justify-between gap-6">
+                  <div>
+                    <p className="eyebrow mb-2">Verdict</p>
+                    <p className="display text-4xl capitalize">{judge.verdict}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="eyebrow mb-2">Overall score</p>
+                    <p className="display text-5xl">
+                      {judge.overall_score}
+                      <span className="text-xl text-white/30">/100</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-8 space-y-3">
+                  {breakdownEntries.map(({ key, maximum, value }) => (
+                    <div key={key}>
+                      <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-[0.2em]">
+                        <span className="text-white/45">{key}</span>
+                        <span className="mono text-white/45">
+                          {value}/{maximum}
+                        </span>
+                      </div>
+                      <div className="h-1 overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full bg-white"
+                          style={{
+                            width: `${Math.min(100, (value / maximum) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {judge.key_findings.length > 0 && (
+                  <div className="mt-8">
+                    <p className="eyebrow mb-3">Key findings</p>
+                    <ul className="space-y-2 text-sm text-white/65">
+                      {judge.key_findings.map((finding) => (
+                        <li key={finding} className="flex gap-3">
+                          <span className="text-white/25">·</span>
+                          {finding}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="mt-8 grid gap-5 md:grid-cols-2">
+                  {judge.strongest_bull_argument && (
+                    <div className="rounded-lg border border-white/10 p-5">
+                      <p className="eyebrow mb-2">Strongest bull argument</p>
+                      <p className="text-sm leading-relaxed text-white/60">
+                        {judge.strongest_bull_argument}
+                      </p>
+                    </div>
+                  )}
+                  {judge.strongest_bear_argument && (
+                    <div className="rounded-lg border border-white/10 p-5">
+                      <p className="eyebrow mb-2">Strongest bear argument</p>
+                      <p className="text-sm leading-relaxed text-white/60">
+                        {judge.strongest_bear_argument}
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {([
+                  ["Unsupported claims", judge.unsupported_claims],
+                  ["Contradicted claims", judge.contradicted_claims],
+                  ["Unresolved questions", judge.unresolved_questions],
+                  ["Financial risks", judge.financial_risks],
+                ] as const).map(([label, items]) =>
+                  items && items.length > 0 ? (
+                    <div key={label} className="mt-6">
+                      <p className="eyebrow mb-2">{label}</p>
+                      <ul className="space-y-1 text-sm text-white/55">
+                        {items.map((item) => (
+                          <li key={item}>· {item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null,
+                )}
+
+                {judge.limitations && (
+                  <p className="mt-8 text-xs leading-relaxed text-white/30">
+                    Limitations: {judge.limitations}
+                  </p>
+                )}
+                <p className="mt-6 border-t border-white/10 pt-5 text-xs leading-relaxed text-white/30">
+                  {judge.disclaimer_text}
+                </p>
+              </div>
+            </section>
+          ) : (
+            finished &&
+            analysis.status === "completed" && (
+              <p className="mt-12 text-sm text-white/35">
+                Judge report is being finalised…
+              </p>
+            )
           )}
 
-          <div className="mt-10">
+          {/* Claim ledger */}
+          <section className="mt-12">
+            <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+              <h2 className="display text-2xl">Claim ledger</h2>
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(verificationSummary).map(([status, count]) => (
+                  <span key={status} className="flex items-center gap-2">
+                    <StatusPill status={status} />
+                    <span className="mono text-[10px] text-white/30">{count}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {!claims && <div className="shimmer h-24 rounded-xl" />}
+            {claims && claims.length === 0 && (
+              <p className="text-sm text-white/45">
+                No claims extracted yet. The ledger is written after the debate.
+              </p>
+            )}
+
+            <ul className="space-y-3">
+              {(claims ?? []).map((claim) => (
+                <li key={claim.id} className="card p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="mono text-[10px] text-white/30">
+                        {claim.claim_id}
+                      </span>
+                      <span className="tag">{claim.category}</span>
+                      {claim.position && (
+                        <span className="tag">{claim.position}</span>
+                      )}
+                    </div>
+                    <StatusPill status={claim.verification_status} />
+                  </div>
+                  <p className="mt-3 text-sm leading-relaxed text-white/75">
+                    {claim.statement}
+                  </p>
+                  {claim.verification?.justification && (
+                    <p className="mt-2 text-xs leading-relaxed text-white/40">
+                      Auditor: {claim.verification.justification}
+                    </p>
+                  )}
+                  {claim.evidence.length > 0 && (
+                    <ul className="mt-3 space-y-1 border-l border-white/10 pl-4">
+                      {claim.evidence.map((evidence, index) => (
+                        <li
+                          key={`${claim.id}-${index}`}
+                          className="text-[11px] leading-relaxed text-white/35"
+                        >
+                          {evidence.section_name ?? "Filing"}
+                          {evidence.accession_number
+                            ? ` · ${evidence.accession_number}`
+                            : ""}
+                          {evidence.excerpt ? ` — ${evidence.excerpt}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+
+          {/* Agent runs */}
+          <section className="mt-12">
             <h2 className="display text-2xl">Agent runs</h2>
             <div className="mt-4 overflow-hidden rounded-xl border border-white/10">
               <table className="w-full text-left text-sm">
@@ -233,9 +482,9 @@ function DebateContent() {
                 </tbody>
               </table>
             </div>
-          </div>
+          </section>
 
-          {analysis.disclaimer_text && (
+          {analysis.disclaimer_text && !judge && (
             <p className="mt-10 max-w-2xl text-xs leading-relaxed text-white/30">
               {analysis.disclaimer_text}
             </p>

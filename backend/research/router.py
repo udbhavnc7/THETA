@@ -157,6 +157,7 @@ async def create_research_analysis(
             company_id=payload.company_id,
             model_version=model_version,
             prompt_version=prompt_version,
+            as_of=payload.as_of,
         )
     except Exception as exc:  # noqa: BLE001 - surface a useful 422/500 to the caller
         logger.exception("Failed to build research snapshot")
@@ -176,6 +177,7 @@ async def create_research_analysis(
         debate_config={
             "rounds": 3,
             "agents": ["bull", "bear", "auditor", "judge"],
+            "as_of": payload.as_of.isoformat() if payload.as_of else None,
         },
     )
     db.add(analysis)
@@ -213,6 +215,7 @@ async def create_research_analysis(
         "status": analysis.status,
         "model_version": analysis.model_version,
         "prompt_version": analysis.prompt_version,
+        "as_of": payload.as_of.isoformat() if payload.as_of else None,
         "enqueue_mode": enqueue_mode,
         "status_url": f"/api/v1/research/{analysis.id}",
         "stream_url": f"/api/v1/research/{analysis.id}/stream",
@@ -330,6 +333,7 @@ async def get_research_analysis(
         "model_version": analysis.model_version,
         "prompt_version": analysis.prompt_version,
         "data_version": analysis.data_version,
+        "as_of": (analysis.debate_config or {}).get("as_of"),
         "error_message": analysis.error_message,
         "created_at": _iso(analysis.created_at),
         "started_at": _iso(analysis.started_at),
@@ -529,6 +533,14 @@ async def get_judge_report(
         )
 
     payload = _report_payload(report)
+    assessment = analysis.assessment or {}
+    detail = assessment.get("judge_detail")
+    if isinstance(detail, dict):
+        # Extended judge output persisted by the orchestrator (strongest
+        # arguments, unsupported/contradicted claims, unresolved questions,
+        # financial risks, limitations).  Core report fields win.
+        for key, value in detail.items():
+            payload.setdefault(key, value)
     payload.update(
         {
             "analysis_id": str(analysis.id),
@@ -536,6 +548,9 @@ async def get_judge_report(
             "model_version": analysis.model_version,
             "prompt_version": analysis.prompt_version,
             "analysis_completed_at": _iso(analysis.completed_at),
+            "verification_summary": assessment.get("verification_summary"),
+            "claim_count": assessment.get("claim_count"),
+            "judge_fallback": assessment.get("judge_fallback", False),
         }
     )
     return payload

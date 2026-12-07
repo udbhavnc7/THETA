@@ -347,6 +347,13 @@ class ResearchAnalysisCreate(BaseModel):
     thesis_version_id: Optional[uuid.UUID] = Field(
         None, description="Link to thesis version (Phase 4)"
     )
+    as_of: Optional[datetime] = Field(
+        None,
+        description=(
+            "Historical replay cutoff. Only facts/filings available by this "
+            "timestamp are used; omit for current research."
+        ),
+    )
     model_version: Optional[str] = Field(
         None, description="Defaults to the configured provider's model"
     )

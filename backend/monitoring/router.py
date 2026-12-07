@@ -28,6 +28,7 @@ from auth.models import User
 from companies.models import Company
 from database import get_db
 from monitoring.models import UserAlert, Watchlist, WatchlistItem
+from monitoring.service import check_company_filings
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 
@@ -205,6 +206,53 @@ async def add_company_to_watchlist(
             if created
             else "Company is already on this watchlist."
         ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/monitoring/watchlists/{id}/check
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/watchlists/{watchlist_id}/check",
+    summary="Check watched companies for new filings",
+)
+async def check_watchlist(
+    watchlist_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Poll EDGAR for each company on the watchlist and create alerts."""
+    watchlist = (
+        await db.execute(
+            select(Watchlist)
+            .where(
+                Watchlist.id == watchlist_id,
+                Watchlist.user_id == current_user.id,
+            )
+            .options(selectinload(Watchlist.items))
+        )
+    ).scalar_one_or_none()
+    if watchlist is None:
+        raise HTTPException(
+            status_code=404, detail=f"Watchlist {watchlist_id} not found"
+        )
+
+    results = {}
+    for item in watchlist.items:
+        try:
+            results[str(item.company_id)] = await check_company_filings(
+                db, item.company_id
+            )
+        except Exception as exc:  # noqa: BLE001 - report per-company failures
+            await db.rollback()
+            results[str(item.company_id)] = {"status": f"error: {exc}"}
+
+    return {
+        "watchlist_id": str(watchlist.id),
+        "checked": len(results),
+        "results": results,
     }
 
 

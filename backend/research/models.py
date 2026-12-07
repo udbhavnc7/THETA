@@ -76,6 +76,8 @@ class ResearchSnapshot(Base):
     model_version: Mapped[str] = mapped_column(Text, nullable=False)
     prompt_version: Mapped[str] = mapped_column(Text, nullable=False)
     data_version: Mapped[str] = mapped_column(Text, nullable=False)
+    # Historical replay cutoff (Phase 6).  NULL means "as of build time".
+    as_of: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True), nullable=True)
     company_profile_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
     financial_facts_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     calculations_json: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
