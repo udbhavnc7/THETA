@@ -59,6 +59,50 @@ _TRACKED_FORM_TYPES = {
 _AUTO_PARSE_LIMIT = 12
 _HISTORICAL_PARSE_CUTOFF_DAYS = 365 * 3
 
+# Only narrative reports contain useful sections.  Routine ownership forms
+# (Form 4, Form 144, …) otherwise filled the parse queue and produced no
+# evidence for the research agents.
+_SECTION_FORM_TYPES = {
+    "10-K", "10-K/A",
+    "10-Q", "10-Q/A",
+    "20-F", "20-F/A",
+    "8-K", "8-K/A",
+}
+
+# Quotas keep the newest annual/quarterly reports from being crowded out by a
+# burst of 8-K current reports.
+_PARSE_FORM_QUOTAS = (
+    ("10-K", 2),
+    ("10-Q", 3),
+    ("20-F", 2),
+    ("8-K", 2),
+)
+
+
+def _select_filings_for_parsing(
+    filings: list[Filing], limit: int = _AUTO_PARSE_LIMIT
+) -> list[Filing]:
+    """Pick the most informative recent filings for eager section parsing."""
+    selected: list[Filing] = []
+    for prefix, quota in _PARSE_FORM_QUOTAS:
+        count = 0
+        for filing in filings:
+            form_type = (filing.form_type or "").upper()
+            if not form_type.startswith(prefix):
+                continue
+            if filing not in selected:
+                selected.append(filing)
+                count += 1
+            if count >= quota:
+                break
+
+    for filing in filings:
+        if len(selected) >= limit:
+            break
+        if filing not in selected:
+            selected.append(filing)
+    return selected[:limit]
+
 
 # ---------------------------------------------------------------------------
 # Helper — run async EDGAR client calls from sync context
@@ -150,12 +194,15 @@ def ingest_company(self: Task, company_id: str) -> dict:
                 .filter(
                     Filing.company_id == company.id,
                     Filing.ingested_at.is_(None),
-                    Filing.form_type.in_(_TRACKED_FORM_TYPES),
+                    Filing.form_type.in_(_SECTION_FORM_TYPES),
+                    Filing.filing_date
+                    >= date.today() - timedelta(days=_HISTORICAL_PARSE_CUTOFF_DAYS),
                 )
                 .order_by(Filing.filing_date.desc())
-                .limit(_AUTO_PARSE_LIMIT)
+                .limit(_AUTO_PARSE_LIMIT * 6)
                 .all()
             )
+            new_filings = _select_filings_for_parsing(new_filings)
             for filing in new_filings:
                 # Mark as ingested before dispatching to avoid double-dispatch
                 # if the worker is interrupted after enqueuing.
@@ -254,6 +301,19 @@ def parse_filing_sections(self: Task, filing_id: str, force: bool = False) -> di
                 )
                 return {"filing_id": filing_id, "sections_parsed": 0}
 
+            form_type = (filing.form_type or "").upper()
+            if not force and form_type not in _SECTION_FORM_TYPES:
+                logger.info(
+                    "Skipping filing_id=%s form %s — not a narrative report",
+                    filing_id,
+                    form_type or "unknown",
+                )
+                return {
+                    "filing_id": filing_id,
+                    "sections_parsed": 0,
+                    "skipped": "not_a_report",
+                }
+
             # Fetch the raw filing document.
             async def _fetch_doc() -> str:
                 async with EdgarClient() as client:
@@ -261,21 +321,23 @@ def parse_filing_sections(self: Task, filing_id: str, force: bool = False) -> di
 
             raw_text: str = _run_async(_fetch_doc())
 
-            # Parse sections.
-            sections = parse_sections_from_text(raw_text, filing.form_type or "")
+            # Parse sections.  The parser returns ParsedSection objects (in
+            # older revisions the tasks code incorrectly assumed a mapping,
+            # which made every parse attempt fail).
+            sections = parse_sections_from_text(raw_text, form_type)
 
             # Remove any previously parsed sections for a clean re-ingest.
             db.query(FilingSection).filter(FilingSection.filing_id == filing.id).delete()
 
             retrieval_ts = datetime.utcnow()
-            for section_name, section_text in sections.items():
-                words = len(section_text.split()) if section_text else 0
+            for section in sections:
+                text = section.text or ""
                 db.add(
                     FilingSection(
                         filing_id=filing.id,
-                        section_name=section_name,
-                        section_text=section_text,
-                        word_count=words,
+                        section_name=section.section_name,
+                        section_text=text,
+                        word_count=section.word_count or len(text.split()),
                     )
                 )
 

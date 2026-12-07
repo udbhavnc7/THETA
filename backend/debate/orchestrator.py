@@ -551,7 +551,10 @@ def _run_auditor(
                 client=client,
                 claims=claims,
                 filing_references=(
-                    f"{context.filing_sections_text}\n\n"
+                    "Financial facts from SEC XBRL (canonical numeric evidence):\n"
+                    f"{context.financial_facts_text[:5000]}\n\n"
+                    "Filing excerpt:\n"
+                    f"{context.filing_sections_text[:3000]}\n\n"
                     f"Available filing references:\n{context.filing_references}"
                 ),
                 model_version=context.model_version,

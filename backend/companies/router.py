@@ -280,13 +280,18 @@ def _run_ingestion(company_id: str) -> dict[str, Any]:
         "them in the background. Safe to call when the Celery worker is "
         "unavailable; existing facts are de-duplicated. Returns 409 when both "
         "filings and facts are already present. Pass ``wait=true`` to run "
-        "ingestion inline and receive the diagnostic result."
+        "ingestion inline and receive the diagnostic result. Pass ``force=true`` "
+        "to re-ingest and schedule section parsing for newly prioritised filings."
     ),
 )
 async def ingest_company_now(
     company_id: uuid.UUID,
     background_tasks: BackgroundTasks,
     wait: bool = Query(False, description="Run inline and return the result"),
+    force: bool = Query(
+        False,
+        description="Re-run ingestion even when filings and facts already exist",
+    ),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     from sqlalchemy import func
@@ -311,7 +316,7 @@ async def ingest_company_now(
         ).scalar_one()
     )
 
-    if fact_count > 0 and filing_count > 0:
+    if fact_count > 0 and filing_count > 0 and not force:
         return {
             "company_id": str(company.id),
             "status": "already_ingested",
@@ -753,3 +758,57 @@ async def get_filing_sections(
         )
 
     return {"sections": section_list, "total": len(section_list)}
+
+
+@router.post(
+    "/filings/{filing_id}/parse",
+    summary="Parse and persist filing sections",
+    description=(
+        "Downloads the filing's primary document, extracts narrative sections "
+        "and stores them for research snapshots. Runs inline so it works even "
+        "when the Celery queue is busy or unavailable."
+    ),
+)
+async def parse_filing_now(
+    filing_id: uuid.UUID,
+    force: bool = Query(
+        True, description="Parse even when the filing is outside the historical window"
+    ),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from filings.models import Filing, FilingSection
+    from sec_ingestion.tasks import parse_filing_sections
+    from sqlalchemy import func
+    from starlette.concurrency import run_in_threadpool
+
+    filing = await db.get(Filing, filing_id)
+    if filing is None:
+        raise HTTPException(status_code=404, detail=f"Filing {filing_id} not found")
+
+    result = await run_in_threadpool(
+        parse_filing_sections.apply,
+        args=[str(filing.id)],
+        kwargs={"force": force},
+    )
+    if result.failed():
+        raise HTTPException(
+            status_code=502,
+            detail=f"Filing parsing failed: {(result.traceback or '')[-800:]}",
+        )
+
+    stored = int(
+        (
+            await db.execute(
+                select(func.count(FilingSection.id)).where(
+                    FilingSection.filing_id == filing.id
+                )
+            )
+        ).scalar_one()
+    )
+    return {
+        "filing_id": str(filing.id),
+        "accession_number": filing.accession_number,
+        "form_type": filing.form_type,
+        "sections_stored": stored,
+        "result": result.result,
+    }

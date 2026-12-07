@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from agents.claude_client import LLMClient
 from agents.schemas import (
+    ClaimStatus,
     JudgeOutput,
     JudgeVerdict,
     ScoreBreakdown,
@@ -186,6 +187,28 @@ overall_score. Include exactly three key findings.
 """
 
 
+def _statements_for_status(
+    verification_results: Dict[str, Dict[str, Any]],
+    claim_ledger: List[Dict[str, Any]],
+    status: str,
+) -> List[str]:
+    """Return claim statements whose Auditor outcome matches ``status``."""
+    statements: Dict[str, str] = {}
+    for claim in claim_ledger:
+        claim_id = str(claim.get("claim_id") or "").strip()
+        statement = str(claim.get("statement") or "").strip()
+        if claim_id and statement:
+            statements[claim_id] = statement
+
+    return [
+        statements[claim_id]
+        for claim_id, result in verification_results.items()
+        if isinstance(result, dict)
+        and str(result.get("status") or "") == status
+        and claim_id in statements
+    ]
+
+
 def fallback_judge_output(
     *,
     reason: str,
@@ -295,6 +318,25 @@ async def run_judge_render(
                         break
             key_findings = key_findings[:3]
 
+            unsupported_claims = _clean_strings(
+                payload.get("unsupported_claims")
+            )
+            if not unsupported_claims:
+                unsupported_claims = _statements_for_status(
+                    verification_results,
+                    claim_ledger,
+                    ClaimStatus.refuted,
+                )[:5]
+            contradicted_claims = _clean_strings(
+                payload.get("contradicted_claims")
+            )
+            if not contradicted_claims:
+                contradicted_claims = _statements_for_status(
+                    verification_results,
+                    claim_ledger,
+                    ClaimStatus.contradicted,
+                )[:5]
+
             normalised = {
                 "overall_score": overall_score,
                 "score_breakdown": breakdown,
@@ -305,12 +347,8 @@ async def run_judge_render(
                 "bear_score": payload.get("bear_score"),
                 "strongest_bull_argument": payload.get("strongest_bull_argument"),
                 "strongest_bear_argument": payload.get("strongest_bear_argument"),
-                "unsupported_claims": _clean_strings(
-                    payload.get("unsupported_claims")
-                ),
-                "contradicted_claims": _clean_strings(
-                    payload.get("contradicted_claims")
-                ),
+                "unsupported_claims": unsupported_claims,
+                "contradicted_claims": contradicted_claims,
                 "unresolved_questions": _clean_strings(
                     payload.get("unresolved_questions")
                 ),

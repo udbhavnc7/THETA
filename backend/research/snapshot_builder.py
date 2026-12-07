@@ -37,6 +37,15 @@ logger = logging.getLogger(__name__)
 MAX_SNAPSHOT_SECTION_CHARS = 12_000
 MAX_SNAPSHOT_FILINGS = 5
 
+# Prefer narrative reports over routine ownership forms so the debate sees
+# actual filing text rather than a list of Form 4 accessions.
+SNAPSHOT_FILING_FORMS = (
+    "10-K", "10-K/A",
+    "10-Q", "10-Q/A",
+    "20-F", "20-F/A",
+    "8-K", "8-K/A",
+)
+
 
 # ---------------------------------------------------------------------------
 # Financial fact helpers
@@ -188,7 +197,10 @@ async def build_research_snapshot(
     # -- Latest filings and their parsed sections ---------------------------
     filing_stmt = (
         select(Filing)
-        .where(Filing.company_id == company_id)
+        .where(
+            Filing.company_id == company_id,
+            Filing.form_type.in_(SNAPSHOT_FILING_FORMS),
+        )
         .order_by(Filing.filing_date.desc())
         .limit(MAX_SNAPSHOT_FILINGS)
     )
@@ -198,6 +210,19 @@ async def build_research_snapshot(
         filing_stmt = filing_stmt.where(Filing.filing_date <= as_of.date())
     filing_result = await db.execute(filing_stmt)
     filings = list(filing_result.scalars().all())
+
+    if not filings:
+        # Some issuers only have foreign/other form types; fall back to the
+        # newest filings so a snapshot is still produced.
+        fallback_stmt = (
+            select(Filing)
+            .where(Filing.company_id == company_id)
+            .order_by(Filing.filing_date.desc())
+            .limit(MAX_SNAPSHOT_FILINGS)
+        )
+        if as_of is not None:
+            fallback_stmt = fallback_stmt.where(Filing.filing_date <= as_of.date())
+        filings = list((await db.execute(fallback_stmt)).scalars().all())
 
     filings_json: List[Dict[str, Any]] = []
     evidence_references: List[Dict[str, Any]] = []
@@ -336,6 +361,20 @@ def format_filing_sections(snapshot: ResearchSnapshot, *, max_chars: int = 48_00
     """Render filing sections as ``<source_document>`` blocks for the agents."""
     from agents.claude_client import wrap_in_source_document
 
+    # Narrative sections that carry the strongest evidence for an investment
+    # debate should be rendered before alphabetical also-rans.
+    def _priority(name: str) -> int:
+        lowered = (name or "").lower()
+        if "management" in lowered and "discussion" in lowered:
+            return 0
+        if "financial statements" in lowered:
+            return 1
+        if "risk factor" in lowered:
+            return 2
+        if "business" in lowered:
+            return 3
+        return 4
+
     filings = snapshot.filings_json or []
     blocks: List[str] = []
     remaining = max_chars
@@ -345,7 +384,13 @@ def format_filing_sections(snapshot: ResearchSnapshot, *, max_chars: int = 48_00
         if not sections:
             continue
         body_parts: List[str] = []
-        for section in sections:
+        for section in sorted(
+            sections,
+            key=lambda item: (
+                _priority(str(item.get("section_name") or "")),
+                str(item.get("section_name") or ""),
+            ),
+        ):
             if remaining <= 0:
                 break
             heading = section.get("section_name") or "Section"
