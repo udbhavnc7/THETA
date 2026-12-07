@@ -1,338 +1,269 @@
-"""Monitoring API router.
+"""Monitoring API router (Phase 5).
 
-Phase 5 — Continuous Monitoring endpoints:
+Endpoints
+---------
+GET  /api/v1/monitoring/watchlists                     list the user's watchlists
+POST /api/v1/monitoring/watchlists                     create a watchlist
+POST /api/v1/monitoring/watchlists/{id}/companies      add a company
+GET  /api/v1/monitoring/alerts                         unread alerts
+POST /api/v1/monitoring/alerts/{id}/acknowledge        mark an alert read
 
-GET  /api/v1/monitoring/watchlists          — list user watchlists
-POST /api/v1/monitoring/watchlists         — create a new watchlist
-POST /api/v1/monitoring/watchlists/{id}/companies  — add company to watchlist
-GET  /api/v1/monitoring/alerts              — fetch pending alerts
-POST /api/v1/monitoring/alerts/{id}/acknowledge  — acknowledge an alert
+All endpoints require a Bearer access token.
 """
 
 from __future__ import annotations
 
-import logging
-from typing import Any, Dict, List, Optional
+import uuid
+from datetime import datetime
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_, insert, update
+from sqlalchemy.orm import selectinload
 
+from auth.dependencies import get_current_user
+from auth.models import User
+from companies.models import Company
 from database import get_db
-
-logger = logging.getLogger(__name__)
+from monitoring.models import UserAlert, Watchlist, WatchlistItem
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 
 
 # ---------------------------------------------------------------------------
-# Helper: get user watchlists query
+# Schemas
 # ---------------------------------------------------------------------------
 
-async def get_user_watchlists_query(db: AsyncSession, user_id: str) -> select:
-    """Build a query to fetch all watchlists for a given user."""
-    from uuid import UUID
-    try:
-        uuid_user = UUID(user_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid user_id format")
-    return select("watchlists").where("watchlists.c.user_id" == str(uuid_user))
+
+class WatchlistCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: Optional[str] = None
 
 
-# ---------------------------------------------------------------------------
-# Helper: get watchlist items query
-# ---------------------------------------------------------------------------
-
-async def get_watchlist_items_query(db: AsyncSession, watchlist_id: str) -> select:
-    """Build a query to fetch all companies in a watchlist."""
-    from uuid import UUID
-    try:
-        uuid_wl = UUID(watchlist_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid watchlist_id format")
-    return select("watchlist_items").where("watchlist_items.c.watchlist_id" == str(uuid_wl))
+class WatchlistCompanyAdd(BaseModel):
+    company_id: uuid.UUID
 
 
-# ---------------------------------------------------------------------------
-# Helper: get user unread alerts query
-# ---------------------------------------------------------------------------
+class WatchlistItemResponse(BaseModel):
+    company_id: str
+    added_at: Optional[datetime]
+    ticker: Optional[str] = None
+    name: Optional[str] = None
 
-async def get_user_unread_alerts_query(db: AsyncSession, user_id: str) -> select:
-    """Build a query to fetch unread alerts for a user."""
-    from uuid import UUID
-    try:
-        uuid_user = UUID(user_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid user_id format")
-    return select("user_alerts").where(
-        and_(
-            "user_alerts.c.user_id" == str(uuid_user),
-            "user_alerts.c.is_read" == False,  # noqa: E712
-        )
-    )
+
+class WatchlistResponse(BaseModel):
+    id: str
+    name: str
+    description: Optional[str]
+    company_count: int
+    companies: list[WatchlistItemResponse]
+    created_at: Optional[datetime]
+    updated_at: Optional[datetime]
+
+
+class AlertResponse(BaseModel):
+    id: str
+    type: str
+    title: str
+    message: str
+    related_id: Optional[str]
+    related_type: Optional[str]
+    created_at: Optional[datetime]
 
 
 # ---------------------------------------------------------------------------
-# 5.1 GET /api/v1/monitoring/watchlists
+# GET /api/v1/monitoring/watchlists
 # ---------------------------------------------------------------------------
 
-@router.get(
-    "/watchlists",
-    summary="List user watchlists",
-    description=(
-        "Returns all watchlists for the authenticated user.  Each entry "
-        "includes the watchlist name, description, and the companies "
-        "currently tracked in the list."
-    ),
-)
+
+@router.get("/watchlists", summary="List the user's watchlists")
 async def list_watchlists(
     db: AsyncSession = Depends(get_db),
-    user_id: str = "00000000-0000-0000-0000-000000000000",  # placeholder; real auth injects the real user UUID
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """List watchlists for a user."""
-    query = await get_user_watchlists_query(db, user_id)
-    result = await db.execute(query)
-    watchlists = result.fetchall()
-
-    watchlist_list = []
-    for w in watchlists:
-        w_dict = dict(w._mapping) if hasattr(w, "_mapping") else dict(w)
-
-        # Fetch items for this watchlist
-        items_query = await get_watchlist_items_query(db, str(w_dict["id"]))
-        items_result = await db.execute(items_query)
-        items = items_result.fetchall()
-
-        item_list = []
-        for item in items:
-            item_dict = dict(item._mapping) if hasattr(item, "_mapping") else dict(item)
-            # Fetch company profile
-            from companies.models import Company
-            from database import AsyncSessionLocal
-            # We'll just include the company_id; full profile can be fetched separately
-            item_list.append(
-                {
-                    "company_id": str(item_dict.get("company_id")),
-                    "added_at": str(item_dict.get("added_at")),
-                }
-            )
-
-        watchlist_list.append(
-            {
-                "id": str(w_dict.get("id")),
-                "name": w_dict.get("name"),
-                "description": w_dict.get("description"),
-                "company_count": len(item_list),
-                "companies": item_list,
-                "created_at": str(w_dict.get("created_at")),
-                "updated_at": str(w_dict.get("updated_at")),
-            }
+    watchlists = (
+        await db.execute(
+            select(Watchlist)
+            .where(Watchlist.user_id == current_user.id)
+            .options(selectinload(Watchlist.items))
+            .order_by(Watchlist.created_at.desc())
         )
+    ).scalars().all()
 
-    return {
-        "watchlists": watchlist_list,
-        "total": len(watchlist_list),
-    }
+    payload = [
+        WatchlistResponse(
+            id=str(watchlist.id),
+            name=watchlist.name,
+            description=watchlist.description,
+            company_count=len(watchlist.items),
+            companies=[
+                WatchlistItemResponse(
+                    company_id=str(item.company_id),
+                    added_at=item.added_at,
+                )
+                for item in watchlist.items
+            ],
+            created_at=watchlist.created_at,
+            updated_at=watchlist.updated_at,
+        )
+        for watchlist in watchlists
+    ]
+    return {"watchlists": payload, "total": len(payload)}
 
 
 # ---------------------------------------------------------------------------
-# 5.2 POST /api/v1/monitoring/watchlists
+# POST /api/v1/monitoring/watchlists
 # ---------------------------------------------------------------------------
 
-@router.post(
-    "/watchlists",
-    summary="Create a new watchlist",
-    description=(
-        "Create a new user watchlist for tracking companies.  The watchlist "
-        "can later have companies added via the /companies sub-endpoint."
-    ),
-)
+
+@router.post("/watchlists", status_code=201, summary="Create a watchlist")
 async def create_watchlist(
-    *,
+    payload: WatchlistCreate,
     db: AsyncSession = Depends(get_db),
-    name: str,
-    user_id: str = "00000000-0000-0000-0000-000000000000",  # placeholder; real auth injects the real user UUID
-    description: str | None = None,
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Create a new watchlist."""
-    from uuid import UUID
-
-    try:
-        uuid_user = UUID(user_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid user_id format")
-
-    watchlist_id = str(UUID(int=0))  # placeholder; will be generated by DB
-
-    # Insert the watchlist record
-    await db.execute(
-        """
-        INSERT INTO watchlists (id, name, description, user_id, created_at, updated_at)
-        VALUES (:id, :name, :description, :user_id, now(), now())
-        """,
-        {
-            "id": watchlist_id,
-            "name": name,
-            "description": description,
-            "user_id": str(uuid_user),
-        },
+    watchlist = Watchlist(
+        id=uuid.uuid4(),
+        name=payload.name.strip(),
+        description=payload.description,
+        user_id=current_user.id,
     )
-
+    db.add(watchlist)
     await db.commit()
 
     return {
-        "id": watchlist_id,
-        "name": name,
-        "description": description,
-        "user_id": user_id,
+        "id": str(watchlist.id),
+        "name": watchlist.name,
+        "description": watchlist.description,
+        "user_id": str(current_user.id),
         "message": "Watchlist created successfully.",
     }
 
 
 # ---------------------------------------------------------------------------
-# 5.3 POST /api/v1/monitoring/watchlists/{id}/companies
+# POST /api/v1/monitoring/watchlists/{id}/companies
 # ---------------------------------------------------------------------------
+
 
 @router.post(
     "/watchlists/{watchlist_id}/companies",
-    summary="Add company to watchlist",
-    description=(
-        "Add a company to a user's watchlist.  If the company is already "
-        "present in the watchlist, the request is idempotent (unique constraint "
-        "prevents duplicates)."
-    ),
+    summary="Add a company to a watchlist",
 )
 async def add_company_to_watchlist(
-    *,
+    watchlist_id: uuid.UUID,
+    payload: WatchlistCompanyAdd,
     db: AsyncSession = Depends(get_db),
-    watchlist_id: str,
-    company_id: str,
-    user_id: str = "00000000-0000-0000-0000-000000000000",  # placeholder
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Add a company to a watchlist."""
-    from uuid import UUID
-
-    try:
-        uuid_wl = UUID(watchlist_id)
-        uuid_company = UUID(company_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid UUID format")
-
-    # Verify watchlist exists and belongs to user (simplified check)
-    wl_query = select("watchlists").where(
-        and_("watchlists.c.id" == str(uuid_wl), "watchlists.c.user_id" == user_id)
-    )
-    wl_result = await db.execute(wl_query)
-    watchlist = wl_result.fetchone()
+    watchlist = (
+        await db.execute(
+            select(Watchlist).where(
+                Watchlist.id == watchlist_id,
+                Watchlist.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
     if watchlist is None:
-        raise HTTPException(status_code=404, detail=f"Watchlist {watchlist_id} not found")
-
-    # Insert watchlist item (idempotent due to unique constraint)
-    await db.execute(
-        """
-        INSERT INTO watchlist_items (id, watchlist_id, company_id, added_at)
-        VALUES (:id, :watchlist_id, :company_id, now())
-        ON CONFLICT (watchlist_id, company_id) DO NOTHING
-        """,
-        {
-            "id": str(UUID(int=1)),
-            "watchlist_id": watchlist_id,
-            "company_id": company_id,
-        },
-    )
-
-    await db.commit()
-
-    return {
-        "watchlist_id": watchlist_id,
-        "company_id": company_id,
-        "message": "Company added to watchlist successfully.",
-    }
-
-
-# ---------------------------------------------------------------------------
-# 5.4 GET /api/v1/monitoring/alerts
-# ---------------------------------------------------------------------------
-
-@router.get(
-    "/alerts",
-    summary="Fetch pending alerts",
-    description=(
-        "Returns all unread alerts for the authenticated user.  Alert types "
-        "include: new_filing (a new SEC filing was detected for a watched "
-        "company), restatement (a previously reported metric was restated), "
-        "and status_change (thesis status changed)."
-    ),
-)
-async def list_alerts(
-    db: AsyncSession = Depends(get_db),
-    user_id: str = "00000000-0000-0000-0000-000000000000",  # placeholder; real auth injects the real user UUID
-) -> dict:
-    """List pending (unread) alerts for a user."""
-    query = await get_user_unread_alerts_query(db, user_id)
-    result = await db.execute(query)
-    alerts = result.fetchall()
-
-    alert_list = []
-    for a in alerts:
-        a_dict = dict(a._mapping) if hasattr(a, "_mapping") else dict(a)
-        alert_list.append(
-            {
-                "id": str(a_dict.get("id")),
-                "type": a_dict.get("type"),
-                "title": a_dict.get("title"),
-                "message": a_dict.get("message"),
-                "related_id": str(a_dict.get("related_id")) if a_dict.get("related_id") else None,
-                "related_type": a_dict.get("related_type"),
-                "created_at": str(a_dict.get("created_at")),
-            }
+        raise HTTPException(
+            status_code=404, detail=f"Watchlist {watchlist_id} not found"
         )
 
+    company = await db.get(Company, payload.company_id)
+    if company is None:
+        raise HTTPException(
+            status_code=404, detail=f"Company {payload.company_id} not found"
+        )
+
+    existing = (
+        await db.execute(
+            select(WatchlistItem).where(
+                WatchlistItem.watchlist_id == watchlist.id,
+                WatchlistItem.company_id == company.id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    created = existing is None
+    if created:
+        db.add(
+            WatchlistItem(
+                id=uuid.uuid4(),
+                watchlist_id=watchlist.id,
+                company_id=company.id,
+            )
+        )
+        await db.commit()
+
     return {
-        "alerts": alert_list,
-        "total": len(alert_list),
+        "watchlist_id": str(watchlist.id),
+        "company_id": str(company.id),
+        "created": created,
+        "message": (
+            "Company added to watchlist."
+            if created
+            else "Company is already on this watchlist."
+        ),
     }
 
 
 # ---------------------------------------------------------------------------
-# 5.5 POST /api/v1/monitoring/alerts/{id}/acknowledge
+# GET /api/v1/monitoring/alerts
 # ---------------------------------------------------------------------------
 
-@router.post(
-    "/alerts/{alert_id}/acknowledge",
-    summary="Acknowledge an alert",
-    description=(
-        "Mark a specific alert as read.  After acknowledgment, the alert "
-        "will no longer appear in the unread alerts list."
-    ),
-)
-async def acknowledge_alert(
-    *,
+
+@router.get("/alerts", summary="List unread alerts")
+async def list_alerts(
     db: AsyncSession = Depends(get_db),
-    alert_id: str,
-    user_id: str = "00000000-0000-0000-0000-000000000000",  # placeholder
+    current_user: User = Depends(get_current_user),
 ) -> dict:
-    """Acknowledge (mark as read) a specific alert."""
-    from uuid import UUID
+    alerts = (
+        await db.execute(
+            select(UserAlert)
+            .where(UserAlert.user_id == current_user.id, UserAlert.is_read.is_(False))
+            .order_by(UserAlert.created_at.desc())
+            .limit(200)
+        )
+    ).scalars().all()
 
-    try:
-        uuid_alert = UUID(alert_id)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid alert_id format")
+    payload = [
+        AlertResponse(
+            id=str(alert.id),
+            type=alert.type,
+            title=alert.title,
+            message=alert.message,
+            related_id=str(alert.related_id) if alert.related_id else None,
+            related_type=alert.related_type,
+            created_at=alert.created_at,
+        )
+        for alert in alerts
+    ]
+    return {"alerts": payload, "total": len(payload)}
 
-    # Update the alert to mark it as read
-    await db.execute(
-        """
-        UPDATE user_alerts
-        SET is_read = true, read_at = now()
-        WHERE id = :alert_id
-        """,
-        {"alert_id": str(uuid_alert)},
-    )
 
+# ---------------------------------------------------------------------------
+# POST /api/v1/monitoring/alerts/{id}/acknowledge
+# ---------------------------------------------------------------------------
+
+
+@router.post("/alerts/{alert_id}/acknowledge", summary="Acknowledge an alert")
+async def acknowledge_alert(
+    alert_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    alert = (
+        await db.execute(
+            select(UserAlert).where(
+                UserAlert.id == alert_id,
+                UserAlert.user_id == current_user.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if alert is None:
+        raise HTTPException(status_code=404, detail=f"Alert {alert_id} not found")
+
+    alert.is_read = True
     await db.commit()
-
-    return {
-        "alert_id": alert_id,
-        "message": "Alert acknowledged successfully.",
-    }
+    return {"alert_id": str(alert.id), "message": "Alert acknowledged."}

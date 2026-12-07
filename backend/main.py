@@ -25,6 +25,7 @@ from evaluation.router import router as evaluation_router
 from auth.router import router as auth_router
 from research.router import router as research_router
 from theses.router import router as theses_router
+from system.router import router as system_router
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -126,6 +127,7 @@ api_router.include_router(evaluation_router)
 api_router.include_router(auth_router)
 api_router.include_router(research_router)
 api_router.include_router(theses_router)
+api_router.include_router(system_router)
 
 app.include_router(api_router)
 

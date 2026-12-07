@@ -24,12 +24,34 @@ export class ApiError extends Error {
   }
 }
 
+// ── Token storage ───────────────────────────────────────────────────────
+
+const ACCESS_KEY = "theta_access_token"
+const REFRESH_KEY = "theta_refresh_token"
+
+export function getAccessToken(): string | null {
+  if (typeof window === "undefined") return null
+  return window.localStorage.getItem(ACCESS_KEY)
+}
+
+export function setTokens(access: string, refresh: string): void {
+  window.localStorage.setItem(ACCESS_KEY, access)
+  window.localStorage.setItem(REFRESH_KEY, refresh)
+}
+
+export function clearTokens(): void {
+  window.localStorage.removeItem(ACCESS_KEY)
+  window.localStorage.removeItem(REFRESH_KEY)
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAccessToken()
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     cache: "no-store",
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
   })

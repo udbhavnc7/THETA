@@ -3,6 +3,7 @@ import Link from "next/link"
 const LINKS = [
   { href: "/discover", label: "Discover" },
   { href: "/theses", label: "Theses" },
+  { href: "/auth", label: "Account" },
 ]
 
 export default function TopBar() {

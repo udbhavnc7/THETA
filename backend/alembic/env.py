@@ -62,6 +62,22 @@ from research.models import (  # noqa: F401
 )
 from theses.models import Thesis, ThesisAssumption, ThesisVersion  # noqa: F401
 
+# Phase 5/6/7 models - monitoring, evaluation, and user accounts.
+from monitoring.models import (  # noqa: F401
+    FilingTracker,
+    UserAlert,
+    Watchlist,
+    WatchlistItem,
+)
+from evaluation.models import (  # noqa: F401
+    EvaluationRun,
+    EvaluationScenario,
+    ModelEvaluationMetric,
+    ThesisOutcome,
+    VerificationHistory,
+)
+from auth.models import User  # noqa: F401
+
 # ---------------------------------------------------------------------------
 # Alembic Config object (gives access to alembic.ini values).
 # ---------------------------------------------------------------------------
