@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
@@ -28,6 +28,7 @@ from sqlalchemy.orm import selectinload
 
 from agents.claude_client import default_model_for_provider, resolve_provider
 from agents.schemas import ClaimStatus, ResearchAnalysisCreate
+from celery_app import celery_worker_count
 from companies.models import Company
 from database import AsyncSessionLocal, get_db
 from research.models import (
@@ -182,26 +183,41 @@ async def create_research_analysis(
     )
     db.add(analysis)
 
-    # Commit before enqueueing so the worker can never race the insert.
+    # Commit before enqueueing so a worker can never race the insert.
     await db.commit()
 
-    enqueue_mode = "celery"
-    try:
-        from debate.tasks import run_debate
+    from config import settings
 
-        run_debate.delay(str(analysis.id))
-    except Exception as exc:  # noqa: BLE001 - broker/network failure
-        logger.warning("Could not enqueue run_debate: %s", exc)
-        from config import settings
+    enqueue_error: Exception | None = None
+    enqueue_mode = "celery"
+
+    # A reachable broker does not imply an active worker: tasks would sit in
+    # the queue indefinitely.  Probe for a worker first and fall back to an
+    # in-process background run when none answers.
+    workers = await asyncio.to_thread(celery_worker_count, 1.0)
+    if workers > 0:
+        try:
+            from debate.tasks import run_debate
+
+            run_debate.delay(str(analysis.id))
+        except Exception as exc:  # noqa: BLE001 - broker/network failure
+            enqueue_error = exc
+    else:
+        enqueue_error = RuntimeError("No Celery worker is connected")
+
+    if enqueue_error is not None:
+        logger.warning("Could not enqueue run_debate: %s", enqueue_error)
 
         if not settings.RUN_DEBATE_INLINE_FALLBACK:
             analysis.status = "failed"
-            analysis.error_message = f"Could not enqueue debate task: {exc}"
+            analysis.error_message = (
+                f"Could not enqueue debate task: {enqueue_error}"
+            )
             await db.commit()
             raise HTTPException(
                 status_code=503,
                 detail="Debate queue is unavailable; please retry shortly.",
-            ) from exc
+            ) from enqueue_error
 
         from debate.orchestrator import run_debate_pipeline
 
@@ -219,6 +235,63 @@ async def create_research_analysis(
         "enqueue_mode": enqueue_mode,
         "status_url": f"/api/v1/research/{analysis.id}",
         "stream_url": f"/api/v1/research/{analysis.id}/stream",
+    }
+
+
+# ---------------------------------------------------------------------------
+# POST /api/v1/research/{analysis_id}/run
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/{analysis_id}/run",
+    status_code=202,
+    summary="Run or retry an analysis inline",
+    description=(
+        "Starts the debate pipeline in-process. Useful when the Celery queue "
+        "is unavailable or a previous attempt failed. Completed analyses are "
+        "left untouched unless ``force=true``."
+    ),
+)
+async def run_research_analysis(
+    analysis_id: str,
+    background_tasks: BackgroundTasks,
+    force: bool = Query(False, description="Re-run even if already completed"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    analysis = await _get_analysis(db, analysis_id)
+
+    if analysis.status == "running" and not force:
+        return {
+            "analysis_id": str(analysis.id),
+            "status": "running",
+            "mode": "inline",
+            "message": "Analysis is already running.",
+        }
+    if analysis.status == "completed" and not force:
+        return {
+            "analysis_id": str(analysis.id),
+            "status": "completed",
+            "mode": "inline",
+            "message": "Analysis already completed; pass force=true to re-run.",
+        }
+
+    analysis.status = "queued"
+    analysis.error_message = None
+    analysis.started_at = None
+    analysis.completed_at = None
+    await db.commit()
+
+    from debate.orchestrator import run_debate_pipeline
+
+    background_tasks.add_task(run_debate_pipeline, str(analysis.id))
+    logger.info("Manual inline debate run requested for %s", analysis.id)
+
+    return {
+        "analysis_id": str(analysis.id),
+        "status": "queued",
+        "mode": "inline",
+        "status_url": f"/api/v1/research/{analysis.id}",
     }
 
 

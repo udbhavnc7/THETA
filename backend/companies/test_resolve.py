@@ -296,7 +296,8 @@ class TestResolveEndpoint:
                   return_value=(company, True)) as mock_create,
             patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
                   return_value="AAPL"),
-            patch("companies.router.get_db"),        # bypass DB dependency
+            patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=1),
             patch("sec_ingestion.tasks.ingest_company") as mock_task,
         ):
             mock_task.delay = MagicMock()
@@ -321,6 +322,7 @@ class TestResolveEndpoint:
             patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
                   return_value="AAPL"),
             patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=1),
             patch("sec_ingestion.tasks.ingest_company") as mock_task,
         ):
             mock_task.delay = MagicMock()
@@ -349,6 +351,7 @@ class TestResolveEndpoint:
             patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
                   return_value="AAPL"),
             patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=1),
             patch("sec_ingestion.tasks.ingest_company") as mock_task,
         ):
             mock_task.delay = MagicMock()
@@ -372,6 +375,7 @@ class TestResolveEndpoint:
             patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
                   return_value=None),
             patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=1),
             patch("sec_ingestion.tasks.ingest_company") as mock_task,
         ):
             mock_task.delay = MagicMock()
@@ -393,6 +397,7 @@ class TestResolveEndpoint:
             patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
                   return_value="AAPL"),
             patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=1),
             patch("sec_ingestion.tasks.ingest_company") as mock_task,
         ):
             mock_task.delay = MagicMock()
@@ -400,6 +405,28 @@ class TestResolveEndpoint:
                         "ticker": "AAPL", "exchange": "Nasdaq"})
 
         mock_task.delay.assert_called_once_with(str(company.id))
+
+    def test_ingestion_runs_inline_when_no_worker(self):
+        """No worker: data is fetched in-process instead of queueing forever."""
+        company = _make_company()
+
+        with (
+            patch("companies.router.get_or_create_company", new_callable=AsyncMock,
+                  return_value=(company, True)),
+            patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
+                  return_value="AAPL"),
+            patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=0),
+            patch("companies.router._run_ingestion") as mock_inline,
+            patch("sec_ingestion.tasks.ingest_company") as mock_task,
+        ):
+            mock_task.delay = MagicMock()
+            resp = self._post({"cik": "320193", "name": "Apple Inc.",
+                               "ticker": "AAPL", "exchange": "Nasdaq"})
+
+        assert resp.status_code == 200
+        mock_task.delay.assert_not_called()
+        mock_inline.assert_called_once_with(str(company.id))
 
     # ------------------------------------------------------------------
     # Request validation (Req 1.4 — CIK must be provided)
@@ -430,6 +457,7 @@ class TestResolveEndpoint:
             patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
                   return_value="AAPL"),
             patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=1),
             patch("sec_ingestion.tasks.ingest_company") as mock_task,
         ):
             mock_task.delay = MagicMock()

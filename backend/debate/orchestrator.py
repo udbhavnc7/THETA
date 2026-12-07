@@ -356,6 +356,9 @@ def _prepare_context(analysis_id: uuid.UUID) -> Optional[DebateContext]:
         if analysis.status == "completed":
             logger.info("Analysis %s is already completed; skipping", analysis_id)
             return None
+        if analysis.status == "running":
+            logger.info("Analysis %s is already running; skipping duplicate", analysis_id)
+            return None
 
         snapshot = (
             db.get(ResearchSnapshot, analysis.snapshot_id)

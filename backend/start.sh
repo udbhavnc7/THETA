@@ -15,15 +15,30 @@ alembic upgrade head
 
 if [ "${RUN_CELERY_WORKER:-0}" = "1" ]; then
   echo "==> Starting Celery worker in the background"
-  celery -A celery_app worker \
-    --loglevel=info \
-    --pool=solo \
-    --concurrency=1 &
+  # Keep the worker alive across crashes; the free tier kills and restarts
+  # containers aggressively, and a dead worker would silently strand queued
+  # ingestion, debate, and monitoring jobs.
+  (
+    while true; do
+      celery -A celery_app worker \
+        --loglevel=info \
+        --pool=solo \
+        --concurrency=1 || true
+      echo "==> Celery worker exited; restarting in 5s"
+      sleep 5
+    done
+  ) &
   if [ "${RUN_CELERY_BEAT:-1}" = "1" ]; then
     echo "==> Starting Celery beat (hourly filing monitor)"
-    celery -A celery_app beat \
-      --loglevel=info \
-      --schedule /tmp/celerybeat-schedule &
+    (
+      while true; do
+        celery -A celery_app beat \
+          --loglevel=info \
+          --schedule /tmp/celerybeat-schedule || true
+        echo "==> Celery beat exited; restarting in 5s"
+        sleep 5
+      done
+    ) &
   fi
 fi
 

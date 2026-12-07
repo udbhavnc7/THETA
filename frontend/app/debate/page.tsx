@@ -290,6 +290,8 @@ function DebateContent() {
   const [messages, setMessages] = useState<DebateMessage[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [transport, setTransport] = useState<"stream" | "poll" | null>(null)
+  const [runPending, setRunPending] = useState(false)
+  const [runNonce, setRunNonce] = useState(0)
 
   useEffect(() => {
     if (!analysisId) return
@@ -378,7 +380,7 @@ function DebateContent() {
       source?.close()
       if (timer) clearTimeout(timer)
     }
-  }, [analysisId])
+  }, [analysisId, runNonce])
 
   // Claims load as soon as the ledger exists; the judge report only exists
   // once the pipeline finishes.
@@ -451,6 +453,34 @@ function DebateContent() {
       }))
     : []
 
+  async function runInline(force = false) {
+    if (!analysisId) return
+    setRunPending(true)
+    setError(null)
+    try {
+      await api(
+        `/api/v1/research/${analysisId}/run${force ? "?force=true" : ""}`,
+        { method: "POST" },
+      )
+      setAnalysis((previous) =>
+        previous
+          ? { ...previous, status: "queued", error_message: null }
+          : previous,
+      )
+      setTransport(null)
+      setJudge(null)
+      setClaims(null)
+      setMessages([])
+      setRunNonce((value) => value + 1)
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not start the analysis",
+      )
+    } finally {
+      setRunPending(false)
+    }
+  }
+
   return (
     <>
       <Link
@@ -507,6 +537,21 @@ function DebateContent() {
             <p className="mt-8 rounded-lg border border-white/20 bg-white/[0.04] px-4 py-3 text-sm text-white/70">
               {analysis.error_message}
             </p>
+          )}
+
+          {analysis.status !== "completed" && analysis.status !== "running" && (
+            <div className="mt-4 flex flex-wrap items-center gap-3">
+              <button
+                className="btn btn-ghost"
+                onClick={() => runInline()}
+                disabled={runPending}
+              >
+                {runPending ? "Starting…" : "Run analysis now"}
+              </button>
+              <span className="text-[11px] text-white/35">
+                Runs the committee in this server process when the queue is idle.
+              </span>
+            </div>
           )}
 
           {/* Judge report */}

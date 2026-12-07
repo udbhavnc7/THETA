@@ -41,10 +41,10 @@ async def _check_redis() -> str:
         return "error"
 
 
-def _celery_ping() -> list:
-    from celery_app import celery_app
+def _celery_ping() -> int:
+    from celery_app import celery_worker_count
 
-    return celery_app.control.ping(timeout=0.5) or []
+    return celery_worker_count(timeout=1.0)
 
 
 async def _check_celery() -> dict[str, Any]:
@@ -54,8 +54,8 @@ async def _check_celery() -> dict[str, Any]:
     worker is informational rather than a hard dependency failure.
     """
     try:
-        replies = await asyncio.to_thread(_celery_ping)
-        return {"status": "ok" if replies else "no_worker", "workers": len(replies)}
+        workers = await asyncio.to_thread(_celery_ping)
+        return {"status": "ok" if workers else "no_worker", "workers": workers}
     except Exception as exc:  # noqa: BLE001 - health checks must not raise
         logger.warning("Celery health check failed: %s", exc)
         return {

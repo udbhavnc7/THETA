@@ -196,6 +196,7 @@ serves the UI and `/docs` the OpenAPI explorer.
 | `GET /api/v1/research/{id}/messages` | Full Bull/Bear debate transcript (openings, rebuttals, closings) |
 | `GET /api/v1/research/{id}/claims` | Claim ledger with verification status and evidence |
 | `GET /api/v1/research/{id}/judge` | Independent judge report and score breakdown |
+| `POST /api/v1/research/{id}/run` | Run or retry a debate in-process when the queue is idle |
 | `GET /api/v1/theses/{id}/analyses` | Every debate linked to an immutable thesis version |
 
 ### Free-tier caveats
@@ -207,6 +208,9 @@ serves the UI and `/docs` the OpenAPI explorer.
 - Render does not offer free standalone background workers, so `start.sh` runs
   the Celery worker inside the web service (`RUN_CELERY_WORKER=1`). On a paid
   plan you can split it into a dedicated `type: worker` service.
+- API endpoints ping for a live worker before queueing; ingestion and debates
+  fall back to in-process execution when no worker answers, so the free tier
+  stays functional even if the worker is restarting.
 - The Next.js frontend is served by the same Render web service: `frontend/`
   is exported statically (`output: "export"`) and copied to `backend/static`,
   which FastAPI mounts at `/`. One URL serves both the UI and the API.

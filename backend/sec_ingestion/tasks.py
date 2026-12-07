@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import Any
 
 from celery import Task
@@ -52,6 +52,12 @@ _TRACKED_FORM_TYPES = {
     "8-K",  "8-K/A",
     "20-F", "20-F/A",
 }
+
+# Eagerly parsed filings per ingest.  Older filings are fetched on demand by
+# the Filing Explorer, so ingesting a company with decades of history does not
+# flood the queue with hundreds of EDGAR downloads.
+_AUTO_PARSE_LIMIT = 12
+_HISTORICAL_PARSE_CUTOFF_DAYS = 365 * 3
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +152,8 @@ def ingest_company(self: Task, company_id: str) -> dict:
                     Filing.ingested_at.is_(None),
                     Filing.form_type.in_(_TRACKED_FORM_TYPES),
                 )
+                .order_by(Filing.filing_date.desc())
+                .limit(_AUTO_PARSE_LIMIT)
                 .all()
             )
             for filing in new_filings:
@@ -194,7 +202,7 @@ def ingest_company(self: Task, company_id: str) -> dict:
 @celery_app.task(
     bind=True, max_retries=3, name="sec_ingestion.tasks.parse_filing_sections"
 )
-def parse_filing_sections(self: Task, filing_id: str) -> dict:
+def parse_filing_sections(self: Task, filing_id: str, force: bool = False) -> dict:
     """
     Download the primary document for a filing and parse its sections.
 
@@ -206,6 +214,8 @@ def parse_filing_sections(self: Task, filing_id: str) -> dict:
     ----------
     filing_id:
         UUID string of the filing row in the ``filings`` table.
+    force:
+        Parse even when the filing is older than the historical cutoff.
 
     Returns
     -------
@@ -223,6 +233,19 @@ def parse_filing_sections(self: Task, filing_id: str) -> dict:
             filing = db.query(Filing).filter(Filing.id == uuid.UUID(filing_id)).first()
             if filing is None:
                 raise ValueError(f"Filing {filing_id!r} not found in database.")
+
+            cutoff = date.today() - timedelta(days=_HISTORICAL_PARSE_CUTOFF_DAYS)
+            if not force and filing.filing_date is not None and filing.filing_date < cutoff:
+                logger.info(
+                    "Skipping historical filing_id=%s filed %s",
+                    filing_id,
+                    filing.filing_date,
+                )
+                return {
+                    "filing_id": filing_id,
+                    "sections_parsed": 0,
+                    "skipped": "historical",
+                }
 
             if not filing.document_url:
                 logger.warning(

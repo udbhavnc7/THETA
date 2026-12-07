@@ -28,6 +28,7 @@ Requirements satisfied
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime
@@ -37,6 +38,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, or_
+
+from celery_app import celery_worker_count
 
 from database import get_db
 from companies.models import Company, Security
@@ -187,6 +190,7 @@ async def search_companies(
 )
 async def resolve_company(
     payload: ResolveCompanyRequest,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> CompanyResponse:
     company, created = await get_or_create_company(
@@ -198,16 +202,28 @@ async def resolve_company(
     )
 
     if created:
-        try:
-            from sec_ingestion.tasks import ingest_company
+        # Queue the work when a worker is actually consuming; otherwise fetch
+        # EDGAR data in-process so the company is never left empty.
+        workers = await asyncio.to_thread(celery_worker_count, 1.0)
+        enqueued = False
+        if workers > 0:
+            try:
+                from sec_ingestion.tasks import ingest_company
 
-            ingest_company.delay(str(company.id))
-        except Exception as exc:  # noqa: BLE001 - broker outages must not fail resolve
-            logger.warning(
-                "Company %s resolved but ingestion could not be enqueued: %s",
+                ingest_company.delay(str(company.id))
+                enqueued = True
+            except Exception as exc:  # noqa: BLE001 - broker outages must not fail resolve
+                logger.warning(
+                    "Company %s resolved but ingestion could not be enqueued: %s",
+                    company.id,
+                    exc,
+                )
+        if not enqueued:
+            logger.info(
+                "No Celery worker available; ingesting company %s inline",
                 company.id,
-                exc,
             )
+            background_tasks.add_task(_run_ingestion, str(company.id))
 
     primary_ticker = await get_primary_ticker(db, company.id)
     return CompanyResponse(

@@ -79,8 +79,21 @@ celery_app.autodiscover_tasks(
         "sec_ingestion",
         "debate",
         "monitoring",
-        "historical_lab",
     ],
 )
 
-__all__ = ["celery_app"]
+
+def celery_worker_count(timeout: float = 1.0) -> int:
+    """Return how many Celery workers answered the broker broadcast.
+
+    Free hosting tiers do not guarantee a worker, and a reachable broker is
+    not proof that one is consuming.  API endpoints use this probe to decide
+    between queueing work and running it inline.
+    """
+    try:
+        return len(celery_app.control.ping(timeout=timeout) or [])
+    except Exception:  # noqa: BLE001 - diagnostics must never raise
+        return 0
+
+
+__all__ = ["celery_app", "celery_worker_count"]
