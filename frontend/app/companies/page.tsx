@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Suspense, useEffect, useState } from "react"
+import { FormEvent, Suspense, useEffect, useState } from "react"
 
 import TopBar from "../../components/TopBar"
 import { CompanyProfile, api } from "../../lib/api"
@@ -14,6 +14,11 @@ function CompanyContent() {
   const [company, setCompany] = useState<CompanyProfile | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
+  const [thesisTitle, setThesisTitle] = useState("")
+  const [thesisHorizon, setThesisHorizon] = useState("")
+  const [thesisAssumptions, setThesisAssumptions] = useState("")
+  const [thesisCatalysts, setThesisCatalysts] = useState("")
+  const [creatingThesis, setCreatingThesis] = useState(false)
 
   useEffect(() => {
     if (!companyId) {
@@ -27,6 +32,38 @@ function CompanyContent() {
         setError(err instanceof Error ? err.message : "Failed to load company"),
       )
   }, [companyId])
+
+  async function createThesis(event: FormEvent) {
+    event.preventDefault()
+    if (!company || !thesisTitle.trim()) return
+    setCreatingThesis(true)
+    setError(null)
+    const splitList = (value: string) =>
+      value
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean)
+    try {
+      const created = await api<{ thesis_id: string }>("/api/v1/theses/", {
+        method: "POST",
+        body: JSON.stringify({
+          company_id: company.id,
+          title: thesisTitle.trim(),
+          investment_horizon: thesisHorizon.trim() || undefined,
+          assumptions: splitList(thesisAssumptions),
+          catalysts: splitList(thesisCatalysts),
+        }),
+      })
+      router.push(`/theses/detail/?id=${created.thesis_id}`)
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Could not create thesis: ${err.message}`
+          : "Could not create thesis",
+      )
+      setCreatingThesis(false)
+    }
+  }
 
   async function startResearch() {
     if (!companyId) return
@@ -103,6 +140,49 @@ function CompanyContent() {
             >
               {starting ? "Starting debate…" : "Run AI debate"}
             </button>
+          </div>
+
+          {/* Create a thesis from this company */}
+          <div className="mt-14 max-w-2xl">
+            <div className="hairline mb-8" />
+            <h2 className="display text-2xl">Create a thesis</h2>
+            <p className="mt-2 text-sm text-white/45">
+              Record your interpretation of this company. The first version is
+              stored immediately; later edits append new versions.
+            </p>
+            <form onSubmit={createThesis} className="mt-5 space-y-3">
+              <input
+                className="field"
+                placeholder="Thesis title (e.g. Margin expansion is under-priced)"
+                value={thesisTitle}
+                onChange={(event) => setThesisTitle(event.target.value)}
+              />
+              <input
+                className="field"
+                placeholder="Investment horizon (optional, e.g. 12–24 months)"
+                value={thesisHorizon}
+                onChange={(event) => setThesisHorizon(event.target.value)}
+              />
+              <input
+                className="field"
+                placeholder="Assumptions, comma-separated (optional)"
+                value={thesisAssumptions}
+                onChange={(event) => setThesisAssumptions(event.target.value)}
+              />
+              <input
+                className="field"
+                placeholder="Catalysts, comma-separated (optional)"
+                value={thesisCatalysts}
+                onChange={(event) => setThesisCatalysts(event.target.value)}
+              />
+              <button
+                className="btn btn-ghost"
+                type="submit"
+                disabled={creatingThesis || !thesisTitle.trim()}
+              >
+                {creatingThesis ? "Creating…" : "Create thesis"}
+              </button>
+            </form>
           </div>
         </>
       )}
