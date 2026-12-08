@@ -65,6 +65,10 @@ celery_app.conf.update(
             "task": "check_watched_filings",
             "schedule": 3600.0,
         },
+        "reap-stale-analyses": {
+            "task": "reap_stale_analyses",
+            "schedule": 600.0,
+        },
     },
 )
 

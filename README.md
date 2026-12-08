@@ -192,12 +192,13 @@ serves the UI and `/docs` the OpenAPI explorer.
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/v1/companies/{id}/ingest` | Fetch EDGAR filings + XBRL facts on demand (inline fallback) |
+| `POST /api/v1/companies/filings/{id}/parse` | Parse and persist narrative filing sections inline |
 | `GET /api/v1/companies/{id}/fundamentals` | Annual facts, deterministic ratios and a grounded company brief |
 | `GET /api/v1/research/{id}` | Analysis status, agent runs and final verdict |
 | `GET /api/v1/research/{id}/messages` | Full Bull/Bear debate transcript (openings, rebuttals, closings) |
 | `GET /api/v1/research/{id}/claims` | Claim ledger with verification status and evidence |
 | `GET /api/v1/research/{id}/judge` | Independent judge report and score breakdown |
-| `POST /api/v1/research/{id}/run` | Run or retry a debate in-process when the queue is idle |
+| `POST /api/v1/research/{id}/run` | Run or retry a debate (Celery worker when connected, inline otherwise) |
 | `GET /api/v1/theses/{id}/analyses` | Every debate linked to an immutable thesis version |
 
 ### Free-tier caveats

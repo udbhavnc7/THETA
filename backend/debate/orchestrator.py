@@ -431,10 +431,19 @@ def _prepare_context(analysis_id: uuid.UUID) -> Optional[DebateContext]:
             thesis_text=thesis_text,
         )
 
+        # A retry starts from a clean slate: duplicate messages, claims and
+        # reports from a failed attempt would otherwise confuse the next
+        # debate and inflate the judge's ledger.
+        for model in (DebateMessage, Claim, VerificationResult, JudgeReport):
+            db.query(model).filter(model.analysis_id == analysis.id).delete(
+                synchronize_session=False
+            )
+
         analysis.status = "running"
         analysis.started_at = _utcnow()
         analysis.completed_at = None
         analysis.error_message = None
+        analysis.assessment = None
         analysis.data_version = snapshot.data_version
 
         # If a previous attempt died mid-stage, close its orphaned runs before
@@ -580,11 +589,11 @@ def _run_auditor(
                 claims=claims,
                 filing_references=(
                     "Financial facts from SEC XBRL (canonical numeric evidence):\n"
-                    f"{context.financial_facts_text[:3500]}\n\n"
+                    f"{context.financial_facts_text[:6000]}\n\n"
                     "Filing excerpt:\n"
-                    f"{context.filing_sections_text[:1500]}\n\n"
+                    f"{context.filing_sections_text[:4000]}\n\n"
                     "Available filing references:\n"
-                    f"{context.filing_references[:1500]}"
+                    f"{context.filing_references[:1200]}"
                 ),
                 model_version=context.model_version,
                 prompt_version=context.prompt_version,
