@@ -214,6 +214,14 @@ serves the UI and `/docs` the OpenAPI explorer.
 - API endpoints ping for a live worker before queueing; ingestion and debates
   fall back to in-process execution when no worker answers, so the free tier
   stays functional even if the worker is restarting.
+- Opening a company with no SEC data starts ingestion automatically, and
+  re-selecting an already-saved but empty company retries it. Large issuers
+  can take a minute or two to appear.
+- Interactive work (debates, ingestion, monitoring) uses a `priority` queue
+  that the worker reads before the filing-parse backlog, so a new debate is
+  not stuck behind hundreds of older parse tasks.
+- The Groq free tier allows 8K tokens per minute; the LLM client paces
+  requests against that window, so a full debate takes roughly 10–15 minutes.
 - The Next.js frontend is served by the same Render web service: `frontend/`
   is exported statically (`output: "export"`) and copied to `backend/static`,
   which FastAPI mounts at `/`. One URL serves both the UI and the API.

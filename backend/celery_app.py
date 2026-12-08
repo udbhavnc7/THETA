@@ -58,6 +58,17 @@ celery_app.conf.update(
     # Timezone
     timezone="UTC",
     enable_utc=True,
+    # Interactive work (debates, ingestion, monitoring) goes on a separate
+    # queue that the worker reads first, so it is never stuck behind a long
+    # backlog of filing-parse tasks.
+    task_default_queue="celery",
+    task_routes={
+        "run_debate": {"queue": "priority"},
+        "sec_ingestion.tasks.ingest_company": {"queue": "priority"},
+        "check_watched_filings": {"queue": "priority"},
+        "reap_stale_analyses": {"queue": "priority"},
+    },
+    broker_transport_options={"queue_order_strategy": "priority"},
     # Periodic work.  ``celery beat`` (started by start.sh alongside the
     # worker) sweeps watched companies for new SEC filings every hour.
     beat_schedule={

@@ -441,6 +441,12 @@ def _persist_filings(
     report_dates: list[str] = recent.get("reportDate", [])
     primary_docs: list[str] = recent.get("primaryDocument", [])
 
+    # Load existing rows once instead of issuing a SELECT per filing.
+    existing_by_accession = {
+        row.accession_number: row
+        for row in db.query(Filing).filter(Filing.company_id == company.id).all()
+    }
+
     count = 0
     for i, accession_raw in enumerate(accessions):
         # Normalise to dashed format, e.g. "0001234567-23-000001"
@@ -466,24 +472,20 @@ def _persist_filings(
                 f"/{cik_str}/{accession_nodash}/{primary_doc}"
             )
 
-        existing = (
-            db.query(Filing)
-            .filter(Filing.accession_number == accession)
-            .first()
-        )
+        existing = existing_by_accession.get(accession)
         if existing is None:
-            db.add(
-                Filing(
-                    company_id=company.id,
-                    accession_number=accession,
-                    form_type=form_type,
-                    filing_date=filing_date,
-                    period_of_report=period_of_report,
-                    document_url=document_url,
-                    retrieval_timestamp=retrieval_ts,
-                    # ingested_at left NULL until parse_filing_sections runs
-                )
+            filing = Filing(
+                company_id=company.id,
+                accession_number=accession,
+                form_type=form_type,
+                filing_date=filing_date,
+                period_of_report=period_of_report,
+                document_url=document_url,
+                retrieval_timestamp=retrieval_ts,
+                # ingested_at left NULL until parse_filing_sections runs
             )
+            db.add(filing)
+            existing_by_accession[accession] = filing
             count += 1
         else:
             # Refresh retrieval timestamp and fill missing fields (Req 6.6).
@@ -510,7 +512,7 @@ def _persist_financial_facts(
 
     Returns the count of newly inserted rows.
     """
-    retrieval_ts = datetime.utcnow()
+    retrieval_ts = datetime.now(timezone.utc)
     count = 0
 
     # EDGAR company facts JSON structure:
@@ -525,6 +527,31 @@ def _persist_financial_facts(
     # }
 
     facts_by_ns: dict[str, dict] = facts_data.get("facts", {})
+
+    # Idempotency without one SELECT per fact: load the existing keys once.
+    # Large issuers have 100k+ fact entries, so per-row queries dominated
+    # ingestion time (minutes per company).
+    existing: set[tuple] = set(
+        db.query(
+            FinancialFact.xbrl_tag,
+            FinancialFact.period_start,
+            FinancialFact.period_end,
+            FinancialFact.unit,
+        )
+        .filter(FinancialFact.company_id == company.id)
+        .all()
+    )
+
+    pending: list[dict[str, Any]] = []
+
+    def _flush_pending() -> None:
+        nonlocal count
+        if not pending:
+            return
+        db.bulk_insert_mappings(FinancialFact, pending)
+        db.flush()
+        count += len(pending)
+        pending.clear()
 
     for taxonomy_ns, concepts in facts_by_ns.items():
         if not isinstance(concepts, dict):
@@ -564,20 +591,10 @@ def _persist_financial_facts(
                     if period_start is None:
                         period_start = period_end
 
-                    # Idempotency check: skip if an identical fact already exists.
-                    duplicate = (
-                        db.query(FinancialFact)
-                        .filter(
-                            FinancialFact.company_id == company.id,
-                            FinancialFact.xbrl_tag == xbrl_tag,
-                            FinancialFact.period_start == period_start,
-                            FinancialFact.period_end == period_end,
-                            FinancialFact.unit == unit_str,
-                        )
-                        .first()
-                    )
-                    if duplicate is not None:
+                    key = (xbrl_tag, period_start, period_end, unit_str)
+                    if key in existing:
                         continue
+                    existing.add(key)
 
                     fiscal_year: int | None = entry.get("fy")
                     fiscal_quarter: int | None = entry.get("fp")
@@ -595,28 +612,28 @@ def _persist_financial_facts(
                         except (ValueError, TypeError):
                             publication_ts = None
 
-                    db.add(
-                        FinancialFact(
-                            company_id=company.id,
-                            metric_name=metric_name,
-                            xbrl_tag=xbrl_tag,  # original tag, may be extension (Req 6.5)
-                            value=val,
-                            unit=unit_str,
-                            period_start=period_start,
-                            period_end=period_end,
-                            fiscal_year=fiscal_year,
-                            fiscal_quarter=fiscal_quarter,
-                            source_url=None,  # set when filing document URL is known
-                            publication_timestamp=publication_ts,
-                            retrieval_timestamp=retrieval_ts,  # Requirement 6.6
-                        )
+                    pending.append(
+                        {
+                            "company_id": company.id,
+                            "metric_name": metric_name,
+                            "xbrl_tag": xbrl_tag,  # original tag, may be extension (Req 6.5)
+                            "value": val,
+                            "unit": unit_str,
+                            "period_start": period_start,
+                            "period_end": period_end,
+                            "fiscal_year": fiscal_year,
+                            "fiscal_quarter": fiscal_quarter,
+                            "source_url": None,  # set when filing document URL is known
+                            "publication_timestamp": publication_ts,
+                            "retrieval_timestamp": retrieval_ts,  # Requirement 6.6
+                        }
                     )
-                    count += 1
 
-                    # Flush every 500 rows to keep the transaction manageable.
-                    if count % 500 == 0:
-                        db.flush()
+                    # Flush in chunks to keep the transaction manageable.
+                    if len(pending) >= 1_000:
+                        _flush_pending()
 
+    _flush_pending()
     return count
 
 

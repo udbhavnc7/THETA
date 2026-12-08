@@ -18,6 +18,7 @@ always be replayed.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List
@@ -319,6 +320,40 @@ async def build_research_snapshot(
 # Prompt-context formatting
 # ---------------------------------------------------------------------------
 
+# Metric-name keywords that matter most to an investment debate.  Lower rank
+# wins when the prompt budget can only include a subset of the reported facts.
+_METRIC_PRIORITY = (
+    "revenue",
+    "net income",
+    "gross profit",
+    "operating income",
+    "eps",
+    "earnings per share",
+    "operating cash flow",
+    "cash from operations",
+    "capital expenditure",
+    "capex",
+    "total assets",
+    "total liabilities",
+    "equity",
+    "stockholders equity",
+    "cash and cash equivalents",
+    "long-term debt",
+    "long term debt",
+    "total debt",
+)
+
+
+def _metric_priority(metric: str) -> int:
+    # Normalise so XBRL tags ("NetIncomeLoss") and labels ("Net income") match
+    # the same keywords.
+    lowered = re.sub(r"[^a-z0-9]", "", (metric or "").lower())
+    for rank, keyword in enumerate(_METRIC_PRIORITY):
+        if re.sub(r"[^a-z0-9]", "", keyword) in lowered:
+            return rank
+    return len(_METRIC_PRIORITY)
+
+
 def format_financial_facts(snapshot: ResearchSnapshot, *, max_chars: int = 20_000) -> str:
     """Render the snapshot's financial facts as compact prompt text."""
     facts = snapshot.financial_facts_json or {}
@@ -328,7 +363,10 @@ def format_financial_facts(snapshot: ResearchSnapshot, *, max_chars: int = 20_00
         return "No financial facts or calculated ratios were available in this snapshot."
 
     lines: List[str] = []
-    for metric, payload in list(facts.items())[:120]:
+    ordered = sorted(
+        facts.items(), key=lambda item: (_metric_priority(item[0]), item[0])
+    )
+    for metric, payload in ordered[:120]:
         value = payload.get("value") if isinstance(payload, dict) else None
         unit = payload.get("unit") if isinstance(payload, dict) else None
         period = payload.get("period_end") if isinstance(payload, dict) else None

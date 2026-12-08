@@ -33,7 +33,8 @@ if [ "${DISABLE_CELERY_WORKER:-0}" != "1" ]; then
       python -m celery -A celery_app worker \
         --loglevel=info \
         --pool=solo \
-        --concurrency=1 2>&1 | tee -a /tmp/theta-worker.log || true
+        --concurrency=1 \
+        -Q priority,celery 2>&1 | tee -a /tmp/theta-worker.log || true
       echo "==> Celery worker exited; restarting in 5s" | tee -a /tmp/theta-worker.log
       sleep 5
     done

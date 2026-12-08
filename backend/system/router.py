@@ -67,6 +67,42 @@ async def _check_celery() -> dict[str, Any]:
         }
 
 
+def _worker_process_count() -> int:
+    """Count live Celery worker processes via /proc (Linux/Render only)."""
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return 0
+
+    count = 0
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as handle:
+                cmdline = handle.read().replace(b"\0", b" ").decode(
+                    "utf-8", "replace"
+                )
+        except OSError:
+            continue
+        if "celery" in cmdline and "worker" in cmdline:
+            count += 1
+    return count
+
+
+def _worker_log_stats() -> dict[str, Any]:
+    """Size and age of the worker log, useful when the log has no errors."""
+    try:
+        stat = os.stat("/tmp/theta-worker.log")
+    except OSError:
+        return {"exists": False}
+    return {
+        "exists": True,
+        "bytes": stat.st_size,
+        "age_seconds": int(time.time() - stat.st_mtime),
+    }
+
+
 def _worker_log_tail(limit: int = 5) -> list[str]:
     """Return redacted error lines from the background worker log.
 
@@ -204,6 +240,12 @@ async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
 
     redis_status = await _check_redis()
     celery_status = await _check_celery()
+    worker_processes = await asyncio.to_thread(_worker_process_count)
+    if celery_status.get("status") == "no_worker" and worker_processes > 0:
+        # The solo pool cannot answer ping while executing a task, so a live
+        # process with no ping reply means busy, not dead.
+        celery_status["status"] = "busy"
+    celery_status["processes"] = worker_processes
 
     dependencies = {
         "database": db_status,
@@ -221,6 +263,7 @@ async def system_health(db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
             "start_script": bool(os.environ.get("THETA_START_SCRIPT")),
             "worker_disabled": os.environ.get("DISABLE_CELERY_WORKER") == "1",
             "worker_log": _worker_log_tail(),
+            "worker_log_stats": _worker_log_stats(),
         },
         "llm_provider": settings.LLM_PROVIDER,
         "edgar_user_agent_configured": bool(settings.EDGAR_USER_AGENT),
