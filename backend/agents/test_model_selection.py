@@ -13,6 +13,7 @@ from agents.claude_client import (
     _acquire_groq_budget,
     _estimate_request_tokens,
     _note_groq_rate_limit,
+    _retry_after_seconds,
     default_model_for_provider,
     normalize_model_name,
 )
@@ -66,6 +67,28 @@ def test_rate_limit_body_updates_token_budget(monkeypatch) -> None:
 
     assert claude_client._GROQ_TPM_LIMIT == 6000
     assert claude_client._GROQ_PACING_SECONDS >= 20.0
+
+
+def test_retry_after_read_from_header() -> None:
+    import httpx
+
+    response = httpx.Response(429, headers={"retry-after": "12.5"})
+
+    assert _retry_after_seconds(response) == 12.5
+
+
+def test_retry_after_read_from_groq_message() -> None:
+    import httpx
+
+    response = httpx.Response(
+        429,
+        text=(
+            '{"error":{"message":"Rate limit reached ... Please try again in '
+            '20.7375s. Need more tokens?", "code":"rate_limit_exceeded"}}'
+        ),
+    )
+
+    assert _retry_after_seconds(response) == pytest.approx(20.7375)
 
 
 @pytest.mark.asyncio

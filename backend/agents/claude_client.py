@@ -415,9 +415,19 @@ class LLMClient:
                 status = exc.response.status_code
                 body = exc.response.text[:800]
                 last_error = exc
-                if status in (408, 409, 429, 500, 502, 503, 504) and attempt < self.max_retries:
+                lowered = body.lower()
+                # Groq reports tokens-per-minute exhaustion as 413 as well as
+                # 429, so both are treated as rate limits when the body says so.
+                rate_limited = status == 429 or (
+                    status == 413
+                    and ("rate_limit" in lowered or "tokens per minute" in lowered)
+                )
+                if (
+                    rate_limited
+                    or status in (408, 409, 500, 502, 503, 504)
+                ) and attempt < self.max_retries:
                     suggested = _retry_after_seconds(exc.response)
-                    if status == 429:
+                    if rate_limited:
                         delay = suggested or max(10.0, _backoff_delay(attempt) * 4)
                         delay += random.uniform(1.0, 3.0)
                         if self.provider == "groq":
