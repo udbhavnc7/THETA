@@ -58,6 +58,18 @@ function StatusPill({ status }: { status: string }) {
   )
 }
 
+function friendlyAnalysisError(message: string): string | null {
+  const lower = message.toLowerCase()
+  if (lower.includes("tokens per day") || lower.includes("rate limit")) {
+    return (
+      "The AI provider's free-tier token quota is exhausted. A full debate " +
+      "uses most of the daily allowance; it resets automatically. Try again " +
+      "later or upgrade the Groq plan for more debates per day."
+    )
+  }
+  return null
+}
+
 // ---------------------------------------------------------------------------
 // Debate transcript
 // ---------------------------------------------------------------------------
@@ -534,9 +546,16 @@ function DebateContent() {
           </div>
 
           {analysis.status === "failed" && analysis.error_message && (
-            <p className="mt-8 rounded-lg border border-white/20 bg-white/[0.04] px-4 py-3 text-sm text-white/70">
-              {analysis.error_message}
-            </p>
+            <div className="mt-8 rounded-lg border border-white/20 bg-white/[0.04] px-4 py-3">
+              {friendlyAnalysisError(analysis.error_message) && (
+                <p className="text-sm text-white/75">
+                  {friendlyAnalysisError(analysis.error_message)}
+                </p>
+              )}
+              <p className="mono mt-1 break-words text-[10px] leading-relaxed text-white/35">
+                {analysis.error_message}
+              </p>
+            </div>
           )}
 
           {analysis.status !== "completed" && analysis.status !== "running" && (
@@ -549,7 +568,8 @@ function DebateContent() {
                 {runPending ? "Starting…" : "Run analysis now"}
               </button>
               <span className="text-[11px] text-white/35">
-                Runs the committee in this server process when the queue is idle.
+                Queues the committee on the worker, or runs it here when the
+                queue is unavailable.
               </span>
             </div>
           )}

@@ -222,6 +222,9 @@ serves the UI and `/docs` the OpenAPI explorer.
   not stuck behind hundreds of older parse tasks.
 - The Groq free tier allows 8K tokens per minute; the LLM client paces
   requests against that window, so a full debate takes roughly 10–15 minutes.
+- The Groq free tier also caps usage at 200K tokens per day. A full debate
+  uses most of that allowance, so expect one or two debates per day; the
+  quota resets automatically and the debate page says when it is exhausted.
 - The Next.js frontend is served by the same Render web service: `frontend/`
   is exported statically (`output: "export"`) and copied to `backend/static`,
   which FastAPI mounts at `/`. One URL serves both the UI and the API.
