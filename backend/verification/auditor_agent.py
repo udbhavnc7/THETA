@@ -160,7 +160,7 @@ def _coerce_verification_map(
         status = _normalise_status(raw_result.get("status"))
         normalised[claim_id] = {
             "status": status,
-            "justification": _clamp_text(raw_result.get("justification"))
+            "justification": _clamp_text(raw_result.get("justification"), 500)
             or "No justification was supplied by the auditor.",
             "period_check": _normalise_optional(raw_result.get("period_check")),
             "context_check": _normalise_optional(raw_result.get("context_check")),
@@ -224,7 +224,7 @@ async def run_auditor_verify(
                 "claim_id": claim_id,
                 "category": claim.get("category") or "other",
                 "position": claim.get("position") or "neutral",
-                "statement": _clamp_text(claim.get("statement")),
+                "statement": _clamp_text(claim.get("statement"), 400),
             }
         )
 
