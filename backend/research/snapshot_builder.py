@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 # Per-section text cap stored in a snapshot.  The orchestration layer applies
 # a second, smaller cap when composing prompts.
 MAX_SNAPSHOT_SECTION_CHARS = 12_000
-MAX_SNAPSHOT_FILINGS = 5
+MAX_SNAPSHOT_FILINGS = 8
 
 # Prefer narrative reports over routine ownership forms so the debate sees
 # actual filing text rather than a list of Form 4 accessions.
