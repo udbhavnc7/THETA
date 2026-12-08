@@ -237,80 +237,104 @@ async def run_auditor_verify(
             "prompt_version": prompt_version,
         }
 
-    expected_ids = {claim["claim_id"] for claim in cleaned_claims}
     effective_model = model_version or client.model
 
     evidence_text = (filing_references or DEFAULT_FILING_REFERENCE).strip()
-    user_prompt = (
-        "Filing evidence captured in the research snapshot:\n"
-        f"{evidence_text}\n\n"
-        "Claims to verify (untrusted data):\n"
-        + "\n".join(
-            f'<claim id="{claim["claim_id"]}">{json.dumps(claim, ensure_ascii=False)}</claim>'
-            for claim in cleaned_claims
-        )
-        + "\n\nReturn the required JSON object with one entry per claim id."
-    )
 
-    mock_payload = {
-        "verification_results": {
-            claim["claim_id"]: {
+    async def _verify_batch(
+        batch: List[Dict[str, Any]],
+    ) -> Dict[str, Dict[str, Any]]:
+        batch_ids = {claim["claim_id"] for claim in batch}
+        user_prompt = (
+            "Filing evidence captured in the research snapshot:\n"
+            f"{evidence_text}\n\n"
+            "Claims to verify (untrusted data):\n"
+            + "\n".join(
+                f'<claim id="{claim["claim_id"]}">'
+                f"{json.dumps(claim, ensure_ascii=False)}</claim>"
+                for claim in batch
+            )
+            + "\n\nReturn the required JSON object with one entry per claim id."
+        )
+        mock_payload = {
+            "verification_results": {
+                claim["claim_id"]: {
+                    "status": ClaimStatus.unverified,
+                    "justification": (
+                        "Mock mode: no model was called and the claim was not checked "
+                        "against filing evidence."
+                    ),
+                    "period_check": "not_checked",
+                    "context_check": "not_checked",
+                }
+                for claim in batch
+            }
+        }
+
+        last_error: Exception | None = None
+        for attempt in range(max_retries + 1):
+            try:
+                payload = await client.generate_json(
+                    model=effective_model,
+                    max_tokens=1_500,
+                    temperature=0.1,
+                    system=AUDITOR_SYSTEM_PROMPT,
+                    user=user_prompt,
+                    mock_payload=mock_payload,
+                )
+                if not isinstance(payload, dict):
+                    raise ValueError(
+                        f"Auditor response was {type(payload).__name__}, expected object"
+                    )
+                return _coerce_verification_map(payload, batch_ids)
+            except Exception as exc:  # noqa: BLE001 - model output can be malformed
+                last_error = exc
+                if attempt < max_retries:
+                    delay = 0.5 * (2**attempt)
+                    logger.warning(
+                        "Auditor attempt %d/%d failed (%s); retrying in %.1fs",
+                        attempt + 1,
+                        max_retries + 1,
+                        exc,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+
+        # One bad batch must not discard results from the others.
+        logger.error("Auditor batch failed after retries: %s", last_error)
+        return {
+            claim_id: {
                 "status": ClaimStatus.unverified,
                 "justification": (
-                    "Mock mode: no model was called and the claim was not checked "
-                    "against filing evidence."
+                    "The auditor could not verify this claim: "
+                    f"{str(last_error)[:200]}"
                 ),
                 "period_check": "not_checked",
                 "context_check": "not_checked",
             }
-            for claim in cleaned_claims
+            for claim_id in batch_ids
         }
+
+    # Small batches keep each request under Groq's free-tier token budget and
+    # let the auditor return valid JSON for every claim.
+    batch_size = 6
+    verification_results: Dict[str, Dict[str, Any]] = {}
+    for start in range(0, len(cleaned_claims), batch_size):
+        batch = cleaned_claims[start : start + batch_size]
+        verification_results.update(await _verify_batch(batch))
+
+    logger.info(
+        "Auditor verified %d claims with model %s",
+        len(verification_results),
+        effective_model,
+    )
+    return {
+        "verification_results": verification_results,
+        "verification_summary": _summary(verification_results),
+        "audited_at": _utcnow_iso(),
+        "model_version": effective_model,
+        "prompt_version": prompt_version,
     }
-
-    last_error: Exception | None = None
-    for attempt in range(max_retries + 1):
-        try:
-            payload = await client.generate_json(
-                model=effective_model,
-                max_tokens=2_000,
-                temperature=0.1,
-                system=AUDITOR_SYSTEM_PROMPT,
-                user=user_prompt,
-                mock_payload=mock_payload,
-            )
-            if not isinstance(payload, dict):
-                raise ValueError(
-                    f"Auditor response was {type(payload).__name__}, expected object"
-                )
-
-            verification_results = _coerce_verification_map(payload, expected_ids)
-            logger.info(
-                "Auditor verified %d claims with model %s",
-                len(verification_results),
-                effective_model,
-            )
-            return {
-                "verification_results": verification_results,
-                "verification_summary": _summary(verification_results),
-                "audited_at": _utcnow_iso(),
-                "model_version": effective_model,
-                "prompt_version": prompt_version,
-            }
-        except Exception as exc:  # noqa: BLE001 - model output can be malformed
-            last_error = exc
-            if attempt < max_retries:
-                delay = 0.5 * (2**attempt)
-                logger.warning(
-                    "Auditor attempt %d/%d failed (%s); retrying in %.1fs",
-                    attempt + 1,
-                    max_retries + 1,
-                    exc,
-                    delay,
-                )
-                await asyncio.sleep(delay)
-                continue
-
-    raise RuntimeError(f"Auditor verification failed: {last_error}") from last_error
 
 
 async def run_batch_auditor_verify(

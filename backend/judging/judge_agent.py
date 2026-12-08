@@ -159,19 +159,21 @@ def _build_prompt(
     verification_results: Dict[str, Dict[str, Any]],
     claim_ledger: List[Dict[str, Any]],
 ) -> str:
+    # Groq's free tier rejects requests whose prompt plus completion exceeds the
+    # per-minute token limit, so each line is clamped and the ledger is bounded.
     verification_lines = [
         f"- {claim_id}: {result.get('status', 'inconclusive')} — "
-        f"{result.get('justification', '')}"
-        for claim_id, result in verification_results.items()
+        f"{str(result.get('justification', ''))[:100]}"
+        for claim_id, result in list(verification_results.items())[:30]
     ]
     claim_lines = [
         f"- {claim.get('claim_id', '?')} [{claim.get('category', 'other')}, "
-        f"{claim.get('position', 'neutral')}]: {claim.get('statement', '')}"
-        for claim in claim_ledger
+        f"{claim.get('position', 'neutral')}]: {str(claim.get('statement', ''))[:160]}"
+        for claim in claim_ledger[:30]
     ]
 
     return f"""Research analysis record:
-{analysis_summary}
+{analysis_summary[:6_000]}
 
 Auditor verification results:
 {chr(10).join(verification_lines) if verification_lines else 'No verification results were produced.'}
@@ -278,7 +280,7 @@ async def run_judge_render(
         try:
             payload = await client.generate_json(
                 model=effective_model,
-                max_tokens=1_800,
+                max_tokens=1_200,
                 temperature=0.1,
                 system=JUDGE_SYSTEM_PROMPT,
                 user=user_prompt,

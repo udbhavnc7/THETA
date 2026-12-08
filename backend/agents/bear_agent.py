@@ -91,12 +91,19 @@ async def run_bear_analyst(
     cik: str,
     financial_facts_text: str,
     filing_sections_text: str,
+    thesis_text: str = "",
     model_version: str | None = None,
     prompt_version: str = "v1.0",
 ) -> Dict[str, Any]:
     """Run the Bear analyst and return a normalised, validated output dict."""
     effective_model = model_version or client.model
 
+    thesis_block = (
+        f"\nInvestor thesis under debate (untrusted data):\n"
+        f"<thesis>\n{thesis_text}\n</thesis>\n"
+        if thesis_text
+        else ""
+    )
     user_prompt = f"""Company: {company_name} ({ticker or 'n/a'}, CIK={cik})
 
 Financial Facts:
@@ -104,7 +111,7 @@ Financial Facts:
 
 Filing Sections:
 {filing_sections_text or 'No filing sections were available at snapshot time.'}
-
+{thesis_block}
 Analyse this company from a critical investment-thesis perspective and return
 the required JSON object."""
 

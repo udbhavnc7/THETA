@@ -56,6 +56,7 @@ from research.snapshot_builder import (
     format_filing_sections,
     format_financial_facts,
 )
+from theses.models import Thesis, ThesisVersion
 from verification.auditor_agent import (
     fallback_verification_results,
     run_auditor_verify,
@@ -93,6 +94,7 @@ class DebateContext:
     financial_facts_text: str
     filing_sections_text: str
     filing_references: str
+    thesis_text: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -374,6 +376,29 @@ def _prepare_context(analysis_id: uuid.UUID) -> Optional[DebateContext]:
             )
 
         profile = snapshot.company_profile_json or {}
+
+        # When the analysis was started from a thesis ("Debate this thesis"),
+        # include that version's text so the committee argues the investor's
+        # actual case rather than the company in general.
+        thesis_text = ""
+        if analysis.thesis_version_id:
+            version = db.get(ThesisVersion, analysis.thesis_version_id)
+            if version is not None:
+                thesis = db.get(Thesis, version.thesis_id)
+                title = thesis.title if thesis is not None else "Investor thesis"
+                assumptions = [
+                    str(item).strip()
+                    for item in (version.assumptions or [])
+                    if str(item).strip()
+                ]
+                parts = [f"Title: {title}", f"Thesis: {version.content}"]
+                if assumptions:
+                    parts.append(
+                        "Assumptions:\n"
+                        + "\n".join(f"- {item}" for item in assumptions)
+                    )
+                thesis_text = "\n".join(parts)
+
         normalized_model = normalize_model_name(
             resolve_provider(), analysis.model_version
         )
@@ -403,6 +428,7 @@ def _prepare_context(analysis_id: uuid.UUID) -> Optional[DebateContext]:
                 snapshot, max_chars=_PROMPT_FILINGS_CHARS
             ),
             filing_references=format_filing_references(snapshot),
+            thesis_text=thesis_text,
         )
 
         analysis.status = "running"
@@ -450,6 +476,7 @@ def _run_openings(
                     cik=context.cik,
                     financial_facts_text=context.financial_facts_text,
                     filing_sections_text=context.filing_sections_text,
+                    thesis_text=context.thesis_text,
                     model_version=context.model_version,
                     prompt_version=context.prompt_version,
                 ),
@@ -460,6 +487,7 @@ def _run_openings(
                     cik=context.cik,
                     financial_facts_text=context.financial_facts_text,
                     filing_sections_text=context.filing_sections_text,
+                    thesis_text=context.thesis_text,
                     model_version=context.model_version,
                     prompt_version=context.prompt_version,
                 ),
@@ -590,7 +618,7 @@ def _run_judge(
         },
         ensure_ascii=False,
         default=str,
-    )[:30_000]
+    )[:6_000]
 
     async def _execute() -> Dict[str, Any]:
         async with LLMClient() as client:
