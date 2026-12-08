@@ -219,9 +219,9 @@ async def create_research_analysis(
                 detail="Debate queue is unavailable; please retry shortly.",
             ) from enqueue_error
 
-        from debate.orchestrator import run_debate_pipeline
+        from debate.tasks import run_debate_safely
 
-        background_tasks.add_task(run_debate_pipeline, str(analysis.id))
+        background_tasks.add_task(run_debate_safely, str(analysis.id))
         enqueue_mode = "inline"
 
     return {
@@ -283,7 +283,7 @@ async def run_research_analysis(
     analysis.completed_at = None
     await db.commit()
 
-    from debate.orchestrator import run_debate_pipeline
+    from debate.tasks import run_debate_safely
 
     # Prefer the supervised Celery worker when it is alive so a long debate
     # does not occupy the web process (and survive a web restart).  Fall back
@@ -302,7 +302,7 @@ async def run_research_analysis(
             )
 
     if mode == "inline":
-        background_tasks.add_task(run_debate_pipeline, str(analysis.id))
+        background_tasks.add_task(run_debate_safely, str(analysis.id))
         logger.info("Manual inline debate run requested for %s", analysis.id)
 
     return {

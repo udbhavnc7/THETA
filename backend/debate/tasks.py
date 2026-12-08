@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 
 from celery_app import celery_app
 
@@ -14,13 +15,41 @@ logger = logging.getLogger(__name__)
 STALE_ANALYSIS_AFTER_MINUTES = 60
 
 
+def _mark_analysis_failed(analysis_id: str, error: BaseException) -> None:
+    """Record an unexpected pipeline crash so the analysis is not stuck."""
+    from datetime import datetime, timezone
+
+    from database import get_sync_db
+    from research.models import ResearchAnalysis
+
+    try:
+        with get_sync_db() as db:
+            analysis = db.get(ResearchAnalysis, uuid.UUID(str(analysis_id)))
+            if analysis is None or analysis.status not in ("queued", "running"):
+                return
+            analysis.status = "failed"
+            analysis.completed_at = datetime.now(timezone.utc)
+            analysis.error_message = f"{type(error).__name__}: {error}"[:2_000]
+    except Exception:  # noqa: BLE001 - never mask the original failure
+        logger.exception("Could not mark analysis %s as failed", analysis_id)
+
+
 @celery_app.task(name="run_debate", bind=True)
 def run_debate(self, analysis_id: str) -> dict:
     """Execute the Bull/Bear → Auditor → Judge pipeline for one analysis."""
+    logger.info("run_debate started for analysis %s (task %s)", analysis_id, self.request.id)
+    return run_debate_safely(analysis_id)
+
+
+def run_debate_safely(analysis_id: str) -> dict:
+    """Run the pipeline, recording unexpected crashes on the analysis row."""
     from debate.orchestrator import run_debate_pipeline
 
-    logger.info("run_debate started for analysis %s (task %s)", analysis_id, self.request.id)
-    return run_debate_pipeline(analysis_id)
+    try:
+        return run_debate_pipeline(analysis_id)
+    except Exception as exc:
+        _mark_analysis_failed(analysis_id, exc)
+        raise
 
 
 @celery_app.task(name="reap_stale_analyses")

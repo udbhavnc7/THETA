@@ -434,10 +434,20 @@ def _prepare_context(analysis_id: uuid.UUID) -> Optional[DebateContext]:
         # A retry starts from a clean slate: duplicate messages, claims and
         # reports from a failed attempt would otherwise confuse the next
         # debate and inflate the judge's ledger.
-        for model in (DebateMessage, Claim, VerificationResult, JudgeReport):
-            db.query(model).filter(model.analysis_id == analysis.id).delete(
-                synchronize_session=False
+        db.query(VerificationResult).filter(
+            VerificationResult.claim_id.in_(
+                select(Claim.id).where(Claim.analysis_id == analysis.id)
             )
+        ).delete(synchronize_session=False)
+        db.query(DebateMessage).filter(
+            DebateMessage.analysis_id == analysis.id
+        ).delete(synchronize_session=False)
+        db.query(Claim).filter(Claim.analysis_id == analysis.id).delete(
+            synchronize_session=False
+        )
+        db.query(JudgeReport).filter(
+            JudgeReport.analysis_id == analysis.id
+        ).delete(synchronize_session=False)
 
         analysis.status = "running"
         analysis.started_at = _utcnow()
