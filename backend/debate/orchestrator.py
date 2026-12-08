@@ -599,11 +599,11 @@ def _run_auditor(
                 claims=claims,
                 filing_references=(
                     "Financial facts from SEC XBRL (canonical numeric evidence):\n"
-                    f"{context.financial_facts_text[:6000]}\n\n"
+                    f"{context.financial_facts_text[:3500]}\n\n"
                     "Filing excerpt:\n"
-                    f"{context.filing_sections_text[:4000]}\n\n"
+                    f"{context.filing_sections_text[:2000]}\n\n"
                     "Available filing references:\n"
-                    f"{context.filing_references[:1200]}"
+                    f"{context.filing_references[:800]}"
                 ),
                 model_version=context.model_version,
                 prompt_version=context.prompt_version,

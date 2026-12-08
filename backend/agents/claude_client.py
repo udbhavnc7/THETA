@@ -72,7 +72,10 @@ _GROQ_SLOT_LOCK = threading.Lock()
 _GROQ_TPM_LIMIT = settings.GROQ_TPM_LIMIT
 _GROQ_TOKEN_USAGE: Deque[tuple[float, int]] = deque()
 _GROQ_BUDGET_LOCK = threading.Lock()
-_CHARS_PER_TOKEN = 3.5
+# Conservative on purpose: JSON-heavy prompts and reasoning tokens run higher
+# than plain English, and the provider counts both sides of a request.
+_CHARS_PER_TOKEN = 3.0
+_GROQ_LIMIT_HEADROOM = 0.85
 
 # Retry delays: 1 s, 2 s, 4 s…
 BASE_BACKOFF_SECONDS = 1.0
@@ -190,7 +193,7 @@ async def _acquire_groq_budget(tokens: int) -> None:
                 _GROQ_TOKEN_USAGE.popleft()
 
             used = sum(amount for _, amount in _GROQ_TOKEN_USAGE)
-            limit = _GROQ_TPM_LIMIT
+            limit = max(1, int(_GROQ_TPM_LIMIT * _GROQ_LIMIT_HEADROOM))
 
             if tokens >= limit:
                 # The request alone cannot fit.  Sending it immediately is the
