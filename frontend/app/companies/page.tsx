@@ -541,6 +541,16 @@ function CompanyContent() {
                           {ingestMessage ??
                             "Fetch EDGAR filings and XBRL facts now, without waiting for a worker."}
                         </p>
+                        {company?.ingestion_status && (
+                          <p className="mono mt-2 text-[9px] uppercase tracking-[0.14em] text-white/30">
+                            SEC ingestion: {company.ingestion_status}
+                          </p>
+                        )}
+                        {company?.ingestion_error && (
+                          <p className="mt-2 break-words text-[10px] leading-relaxed text-white/40">
+                            {company.ingestion_error}
+                          </p>
+                        )}
                       </div>
                     )}
                   </section>

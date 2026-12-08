@@ -76,6 +76,9 @@ export type CompanyProfile = {
   exchange: string | null
   ticker: string | null
   created_at: string
+  ingestion_status?: string
+  ingestion_error?: string | null
+  last_ingested_at?: string | null
 }
 
 export type SearchHit = {

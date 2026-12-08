@@ -88,6 +88,9 @@ async def async_session():
                 industry TEXT,
                 hq TEXT,
                 exchange TEXT,
+                ingestion_status TEXT NOT NULL DEFAULT 'pending',
+                ingestion_error TEXT,
+                last_ingested_at TEXT,
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
             )
@@ -274,6 +277,7 @@ def _make_company(
         exchange=exchange,
     )
     c.created_at = datetime(2024, 1, 15, 12, 0, 0)
+    c.ingestion_status = "pending"
     return c
 
 

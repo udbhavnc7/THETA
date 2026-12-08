@@ -43,6 +43,15 @@ class Company(Base):
     # Headquarters location string (e.g. "Cupertino, CA")
     hq: Mapped[str | None] = mapped_column(Text, nullable=True)
     exchange: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # SEC ingestion lifecycle, surfaced by the company API so the UI can show
+    # why a stock has no data instead of an empty page.
+    ingestion_status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="pending", default="pending"
+    )
+    ingestion_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_ingested_at: Mapped[TIMESTAMP | None] = mapped_column(
+        TIMESTAMP(timezone=True), nullable=True
+    )
     created_at: Mapped[TIMESTAMP] = mapped_column(
         TIMESTAMP(timezone=True),
         nullable=False,

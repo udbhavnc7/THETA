@@ -27,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from typing import Any
 
 from celery import Task
@@ -114,6 +114,23 @@ def _run_async(coro):  # type: ignore[no-untyped-def]
     return asyncio.run(coro)
 
 
+def _record_ingestion_failure(company_id: str, error: BaseException) -> None:
+    """Persist a failed ingestion in a fresh session (the task's rolled back)."""
+    try:
+        with get_sync_db() as db:
+            company = (
+                db.query(Company)
+                .filter(Company.id == uuid.UUID(str(company_id)))
+                .first()
+            )
+            if company is None:
+                return
+            company.ingestion_status = "failed"
+            company.ingestion_error = f"{type(error).__name__}: {error}"[:2_000]
+    except Exception:  # noqa: BLE001 - diagnostics must not mask the real error
+        logger.exception("Could not record ingestion failure for %s", company_id)
+
+
 # ---------------------------------------------------------------------------
 # Task 1: ingest_company
 # ---------------------------------------------------------------------------
@@ -157,6 +174,12 @@ def ingest_company(self: Task, company_id: str) -> dict:
             company = db.query(Company).filter(Company.id == uuid.UUID(company_id)).first()
             if company is None:
                 raise ValueError(f"Company {company_id!r} not found in database.")
+
+            company.ingestion_status = "running"
+            company.ingestion_error = None
+            # Commit early so the UI can see the running state while EDGAR
+            # data is downloaded.
+            db.commit()
 
             cik: str = company.cik
             logger.info("Fetching EDGAR data for CIK=%s (company_id=%s)", cik, company_id)
@@ -214,6 +237,10 @@ def ingest_company(self: Task, company_id: str) -> dict:
                 parse_filing_sections.delay(str(filing.id))
                 logger.debug("Enqueued parse_filing_sections for filing_id=%s", filing.id)
 
+            company.ingestion_status = "completed"
+            company.ingestion_error = None
+            company.last_ingested_at = datetime.utcnow()
+
         logger.info(
             "ingest_company done: company_id=%s filings=%d facts=%d",
             company_id,
@@ -229,6 +256,7 @@ def ingest_company(self: Task, company_id: str) -> dict:
     except (ValueError, KeyError) as exc:
         # Non-retryable application errors — log and fail immediately.
         logger.error("ingest_company non-retryable error for %s: %s", company_id, exc)
+        _record_ingestion_failure(company_id, exc)
         raise
 
     except Exception as exc:
@@ -238,6 +266,7 @@ def ingest_company(self: Task, company_id: str) -> dict:
             company_id,
             exc,
         )
+        _record_ingestion_failure(company_id, exc)
         raise self.retry(exc=exc, countdown=2 ** self.request.retries)
 
 

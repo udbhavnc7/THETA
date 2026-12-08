@@ -73,6 +73,9 @@ class CompanyResponse(BaseModel):
     exchange: str | None
     ticker: str | None
     created_at: datetime
+    ingestion_status: str = "pending"
+    ingestion_error: str | None = None
+    last_ingested_at: datetime | None = None
 
 
 class ResolveCompanyRequest(BaseModel):
@@ -245,6 +248,8 @@ async def resolve_company(
     if created or not has_facts:
         # Queue the work when a worker is actually consuming; otherwise fetch
         # EDGAR data in-process so the company is never left empty.
+        company.ingestion_status = "queued"
+        company.ingestion_error = None
         workers = await asyncio.to_thread(celery_worker_count, 1.0)
         enqueued = False
         if workers > 0:
@@ -265,6 +270,7 @@ async def resolve_company(
                 company.id,
             )
             background_tasks.add_task(_run_ingestion, str(company.id))
+        await db.commit()
 
     primary_ticker = await get_primary_ticker(db, company.id)
     return CompanyResponse(
@@ -277,6 +283,9 @@ async def resolve_company(
         exchange=company.exchange,
         ticker=primary_ticker,
         created_at=company.created_at,
+        ingestion_status=company.ingestion_status,
+        ingestion_error=company.ingestion_error,
+        last_ingested_at=company.last_ingested_at,
     )
 
 
@@ -372,6 +381,9 @@ async def ingest_company_now(
         result = await run_in_threadpool(_run_ingestion, str(company.id))
         return {"company_id": str(company.id), **result}
 
+    company.ingestion_status = "queued"
+    company.ingestion_error = None
+    await db.commit()
     background_tasks.add_task(_run_ingestion, str(company.id))
     return {
         "company_id": str(company.id),
@@ -427,6 +439,9 @@ async def get_company_profile(
         exchange=company.exchange,
         ticker=primary_ticker,
         created_at=company.created_at,
+        ingestion_status=company.ingestion_status,
+        ingestion_error=company.ingestion_error,
+        last_ingested_at=company.last_ingested_at,
     )
 
 
