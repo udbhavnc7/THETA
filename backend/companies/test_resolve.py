@@ -348,6 +348,8 @@ class TestResolveEndpoint:
         with (
             patch("companies.router.get_or_create_company", new_callable=AsyncMock,
                   return_value=(company, False)) as mock_create,  # created=False
+            patch("companies.router._company_has_sec_data", new_callable=AsyncMock,
+                  return_value=True),
             patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
                   return_value="AAPL"),
             patch("companies.router.get_db"),
@@ -359,8 +361,30 @@ class TestResolveEndpoint:
                                "ticker": "AAPL", "exchange": "Nasdaq"})
 
         assert resp.status_code == 200
-        # ingest_company.delay must NOT be called for existing company.
+        # ingest_company.delay must NOT be called when data already exists.
         mock_task.delay.assert_not_called()
+
+    def test_existing_empty_company_retries_ingestion(self):
+        """A row created earlier without data must ingest on re-selection."""
+        company = _make_company()
+
+        with (
+            patch("companies.router.get_or_create_company", new_callable=AsyncMock,
+                  return_value=(company, False)),
+            patch("companies.router._company_has_sec_data", new_callable=AsyncMock,
+                  return_value=False),
+            patch("companies.router.get_primary_ticker", new_callable=AsyncMock,
+                  return_value="AAPL"),
+            patch("companies.router.get_db"),
+            patch("companies.router.celery_worker_count", return_value=1),
+            patch("sec_ingestion.tasks.ingest_company") as mock_task,
+        ):
+            mock_task.delay = MagicMock()
+            resp = self._post({"cik": "320193", "name": "Apple Inc.",
+                               "ticker": "AAPL", "exchange": "Nasdaq"})
+
+        assert resp.status_code == 200
+        mock_task.delay.assert_called_once_with(str(company.id))
 
     # ------------------------------------------------------------------
     # Optional ticker / exchange

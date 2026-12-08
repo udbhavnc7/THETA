@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { FormEvent, Suspense, useCallback, useEffect, useState } from "react"
+import { FormEvent, Suspense, useCallback, useEffect, useRef, useState } from "react"
 
 import TopBar from "../../components/TopBar"
 import {
@@ -211,6 +211,20 @@ function CompanyContent() {
   }, [companyId])
 
   useEffect(load, [load])
+
+  // Opening a stock with no SEC data should start loading it automatically,
+  // once per company per visit.  The ingest endpoint is idempotent, and the
+  // coverage poll below takes over from here.
+  const autoIngestRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!companyId || !fundamentals || ingesting) return
+    if (fundamentals.coverage.facts > 0) return
+    if (autoIngestRef.current === companyId) return
+    autoIngestRef.current = companyId
+    void startIngestion()
+    // startIngestion is stable enough for this one-shot trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId, fundamentals, ingesting])
 
   // Poll while on-demand EDGAR ingestion runs.  The endpoint starts the work
   // after responding, so the page watches the coverage count rather than

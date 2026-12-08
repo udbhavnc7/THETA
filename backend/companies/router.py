@@ -155,8 +155,28 @@ async def search_companies(
             }
         )
 
-    # Stable sort: exact ticker matches first, otherwise preserve EDGAR order.
-    results.sort(key=lambda item: not item["is_exact_ticker_match"])
+    # Stable sort by relevance: exact ticker, then name/ticker prefix, then
+    # substring matches, preserving EDGAR order inside each group.
+    query_upper = query.strip().upper()
+
+    def _rank(item: dict[str, Any]) -> tuple[int, int]:
+        name = (item["name"] or "").upper()
+        tickers = [str(t).upper() for t in (item.get("tickers") or [])]
+        if item["is_exact_ticker_match"]:
+            group = 0
+        elif name == query_upper:
+            group = 1
+        elif name.startswith(query_upper) or any(
+            ticker.startswith(query_upper) for ticker in tickers
+        ):
+            group = 2
+        elif query_upper in name or any(query_upper in t for t in tickers):
+            group = 3
+        else:
+            group = 4
+        return (group, len(name))
+
+    results.sort(key=lambda item: _rank(item))
 
     return {
         "query": query,
@@ -177,6 +197,20 @@ async def search_companies(
 # 1.3 Company resolution (must be declared before /{company_id})
 # ---------------------------------------------------------------------------
 
+async def _company_has_sec_data(db: AsyncSession, company_id: uuid.UUID) -> bool:
+    """Return True when the company already has ingested financial facts."""
+    from sqlalchemy import func
+
+    fact_count = (
+        await db.execute(
+            select(func.count(FinancialFact.id)).where(
+                FinancialFact.company_id == company_id
+            )
+        )
+    ).scalar_one()
+    return int(fact_count) > 0
+
+
 @router.post(
     "/resolve",
     response_model=CompanyResponse,
@@ -185,7 +219,8 @@ async def search_companies(
         "Persists the CIK, official name, ticker, and exchange for a company "
         "the user selected from search results.  Resolution is idempotent: a "
         "second call with the same CIK returns the existing record and does "
-        "not enqueue a duplicate ingestion job."
+        "not enqueue a duplicate ingestion job once SEC data is present.  If "
+        "the company has no SEC data yet, ingestion is retried."
     ),
 )
 async def resolve_company(
@@ -201,7 +236,13 @@ async def resolve_company(
         exchange=payload.exchange,
     )
 
-    if created:
+    # An existing row may still be empty: it was created earlier while the
+    # worker was unavailable, so re-selecting the stock must retry ingestion.
+    has_facts = False
+    if not created:
+        has_facts = await _company_has_sec_data(db, company.id)
+
+    if created or not has_facts:
         # Queue the work when a worker is actually consuming; otherwise fetch
         # EDGAR data in-process so the company is never left empty.
         workers = await asyncio.to_thread(celery_worker_count, 1.0)
