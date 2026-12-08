@@ -276,7 +276,7 @@ async def run_auditor_verify(
             try:
                 payload = await client.generate_json(
                     model=effective_model,
-                    max_tokens=1_500,
+                    max_tokens=2_000,
                     temperature=0.1,
                     system=AUDITOR_SYSTEM_PROMPT,
                     user=user_prompt,
@@ -317,7 +317,7 @@ async def run_auditor_verify(
 
     # Small batches keep each request under Groq's free-tier token budget and
     # let the auditor return valid JSON for every claim.
-    batch_size = 6
+    batch_size = 3
     verification_results: Dict[str, Dict[str, Any]] = {}
     for start in range(0, len(cleaned_claims), batch_size):
         batch = cleaned_claims[start : start + batch_size]

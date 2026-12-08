@@ -61,7 +61,8 @@ async def test_large_claim_set_is_split_into_batches() -> None:
         filing_references="10-K excerpt",
     )
 
-    assert len(client.calls) == 3  # 6 + 6 + 1
+    assert len(client.calls) == 5  # 3 + 3 + 3 + 3 + 1
+    assert all(call.count("<claim id=") <= 3 for call in client.calls)
     assert len(result["verification_results"]) == 13
     assert result["verification_summary"]["verified"] == 13
     assert result["verification_summary"]["total"] == 13

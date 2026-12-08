@@ -531,6 +531,10 @@ class LLMClient:
             # ignores this.
             "response_format": {"type": "json_object"},
         }
+        if "gpt-oss" in model.lower():
+            # Reasoning tokens count toward max_tokens.  Low effort keeps the
+            # JSON answer from being cut off on the free tier.
+            payload["reasoning_effort"] = "low"
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
