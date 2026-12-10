@@ -1,4 +1,5 @@
-# THETA — Financial Research Intelligence Platform
+# THETA 
+Financial Research Intelligence Platform
 
 THETA is an evidence-first research platform for self-directed investors and independent researchers. It ingests SEC EDGAR filings, calculates financial metrics deterministically, and runs an adversarial AI debate between Bull and Bear analysts. An Evidence Auditor independently verifies every material claim; an Independent Judge scores the debate. Users can maintain versioned investment theses, receive monitoring alerts when new filings affect their assumptions, and replay historical research to benchmark AI quality.
 
